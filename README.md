@@ -9,7 +9,7 @@
 | Agent 主循环：模型发起工具调用 → 执行 → 结果回灌 → 收尾 | `src/core/agent-loop/index.ts` |
 | 只追加事件流（会话落盘、回放、压缩、分叉、修复悬空调用） | `src/core/session/` |
 | 工具注册表：schema 生成、参数校验、异常兜底 | `src/core/tools/registry.ts` |
-| **web_search**：多后端联网搜索（deepseek / bing / tavily / serper / fusion） | `src/core/tools/web-search.ts` |
+| **web_search**：多后端联网搜索（deepseek / bing / tavily / fusion） | `src/core/tools/web-search.ts` |
 | **web_fetch**：DeepSeek 官方 Fetch API，抓取网页转 Markdown | `src/core/tools/web-fetch.ts` |
 | fetch_page / read_file / write_file / list_dir（带工作区沙箱） | `src/core/tools/` |
 | 插件式装配：`createAgent()` 门面替换 provider 即可换模型 | `src/core/agent/index.ts` |
@@ -24,7 +24,6 @@
 | `deepseek` | DeepSeek 官方 Search API | `DEEPSEEK_API_KEY` |
 | `bing` | Bing 结果页抓取 | 无（免费兜底） |
 | `tavily` | Tavily Search API | `TAVILY_API_KEY` |
-| `serper` | Serper Google Search API | `SERPER_API_KEY` |
 | `fusion` | 并发调用所有可用后端，按 URL 去重合并 | 自动跳过没 key 的后端 |
 
 选择方式二选一：
