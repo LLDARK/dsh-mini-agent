@@ -1,14 +1,13 @@
 /**
  * core/tools/web-search.ts —— 多后端联网搜索工具。
  *
- * 支持四个搜索后端（search backend）：
+ * 支持三个搜索后端（search backend）：
  *   - deepseek : DeepSeek 官方 Search API（POST /v1/tools/search，需 DEEPSEEK_API_KEY）
  *   - bing     : Bing 结果页抓取（免费、无需 key）
  *   - tavily   : Tavily Search API（需 TAVILY_API_KEY）
- *   - serper   : Serper Google Search API（需 SERPER_API_KEY）
  *
  * 通过环境变量 SEARCH_BACKEND 选择默认后端，可选：
- *   deepseek | bing | tavily | serper | fusion
+ *   deepseek | bing | tavily | fusion
  * fusion = 同时调用所有「可用」后端（有 key 的 + 无需 key 的），
  *          按 URL 去重后合并结果，实现多 search backend 融合。
  * 模型每次调用也可传 backend 参数覆盖默认值。
@@ -26,11 +25,10 @@ interface SearchHit {
   backend: string;
 }
 
-type BackendName = "deepseek" | "bing" | "tavily" | "serper";
+type BackendName = "deepseek" | "bing" | "tavily";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
-const SERPER_SEARCH_URL = "https://google.serper.dev/search";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 function decodeEntities(s: string): string {
@@ -116,33 +114,10 @@ async function searchTavily(query: string, count: number, signal: AbortSignal): 
   }));
 }
 
-/** 后端 4：Serper Google Search API（需 SERPER_API_KEY） */
-async function searchSerper(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
-  const apiKey = process.env.SERPER_API_KEY ?? "";
-  if (!apiKey) throw new Error("缺少 SERPER_API_KEY");
-  const response = await fetch(SERPER_SEARCH_URL, {
-    method: "POST",
-    headers: { "content-type": "application/json", "X-API-KEY": apiKey },
-    body: JSON.stringify({ q: query, num: count }),
-    signal,
-  });
-  const raw = await response.text();
-  if (!response.ok) throw new Error(`Serper ${response.status}: ${raw.slice(0, 200)}`);
-  const data = JSON.parse(raw) as { organic?: Array<Record<string, unknown>> };
-  return (data.organic ?? []).map((r) => ({
-    title: String(r.title ?? ""),
-    url: String(r.link ?? ""),
-    snippet: String(r.snippet ?? ""),
-    date: typeof r.date === "string" ? r.date : undefined,
-    backend: "serper",
-  }));
-}
-
 const BACKENDS: Record<BackendName, (q: string, n: number, s: AbortSignal) => Promise<SearchHit[]>> = {
   deepseek: searchDeepseek,
   bing: searchBing,
   tavily: searchTavily,
-  serper: searchSerper,
 };
 
 /** 后端是否可用：bing 永远可用，其余看有没有 key。 */
@@ -150,7 +125,6 @@ function backendAvailable(name: BackendName): boolean {
   if (name === "bing") return true;
   if (name === "deepseek") return Boolean(process.env.DEEPSEEK_API_KEY);
   if (name === "tavily") return Boolean(process.env.TAVILY_API_KEY);
-  if (name === "serper") return Boolean(process.env.SERPER_API_KEY);
   return false;
 }
 
@@ -185,7 +159,7 @@ export const webSearchTool: Tool = {
   schema: {
     name: "web_search",
     description:
-      "联网搜索实时网页信息。支持多搜索后端：deepseek、bing、tavily、serper，以及 fusion（融合全部可用后端并去重）。返回标题、链接、摘要和网页正文。需要外部信息时优先用它，不要凭记忆编造。",
+      "联网搜索实时网页信息。支持多搜索后端：deepseek、bing、tavily，以及 fusion（融合全部可用后端并去重）。返回标题、链接、摘要和网页正文。需要外部信息时优先用它，不要凭记忆编造。",
     parameters: {
       type: "object",
       properties: {
@@ -196,7 +170,7 @@ export const webSearchTool: Tool = {
         count: { type: "number", description: "返回结果条数，1-50，默认 5。" },
         backend: {
           type: "string",
-          enum: ["deepseek", "bing", "tavily", "serper", "fusion"],
+          enum: ["deepseek", "bing", "tavily", "fusion"],
           description: "指定搜索后端；不传则用环境变量 SEARCH_BACKEND 的值（默认 fusion）。",
         },
       },
@@ -230,7 +204,7 @@ export const webSearchTool: Tool = {
       } else {
         const name = requested as BackendName;
         if (!(name in BACKENDS)) {
-          return { ok: false, content: `未知后端：${requested}（可选 deepseek/bing/tavily/serper/fusion）` };
+          return { ok: false, content: `未知后端：${requested}（可选 deepseek/bing/tavily/fusion）` };
         }
         if (!backendAvailable(name)) {
           return { ok: false, content: `后端 ${name} 不可用：缺少对应的 API Key` };
