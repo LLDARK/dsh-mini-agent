@@ -95,6 +95,8 @@ export class AgentLoop {
         });
         lastText = reply.text;
 
+        // 思考过程单独输出，UI 层会渲染成灰色"深度思考"块（类似 DeepSeek C 端）
+        if (reply.reasoning) this.log(`[reasoning] ${reply.reasoning}`);
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
