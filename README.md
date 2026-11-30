@@ -90,7 +90,7 @@ src/
     agent-loop/              主循环（核心）
     agent/                   门面
   cli.ts                     命令行入口
-tests/                       24 个 node:test 单测
+tests/                       28 个 node:test 单测
 ```
 
 ## 设计取舍
@@ -101,6 +101,7 @@ tests/                       24 个 node:test 单测
 - **联网工具与模型解耦**：Search/Fetch 以普通 Tool 实现，agent loop 不感知具体 API；换 provider 或换搜索引擎只改对应文件。
 - **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断（允许重试一次，第三次才算打转），轮数由 `maxTurns` 兜底。
 - **预算宁宽勿窄**：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS` 覆盖，无需改代码。
+- **思考只给要点**：推理模型对简单问题也会写一长段自我检查，所以 `foldThought()` 只展示前 3 句 + 最后 1 句，其余折成一行提示；`KUN_HIDE_THOUGHT=1` 可完全关掉思考块。完整推理仍留在会话事件流里，可回查。
 
 ## 安全
 
