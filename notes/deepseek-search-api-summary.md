@@ -1,33 +1,41 @@
-# DeepSeek Search API 摘要
+# DeepSeek Search & Fetch API 文档摘要
 
-来源：https://api-docs.deepseek.com/api/search.md（抓取日期 2026-11-26）
+来源：https://api-docs.deepseek.com/guides/search/ （官方文档，2026-11-30 抓取）
 
-## 接口
-- 端点：POST https://api.deepseek.com/v1/tools/search
-- 认证：Bearer Token，`Authorization: Bearer <API_KEY>`
-- 作用：按查询词联网搜索，返回排序后的结构化结果列表
+## 概述
+- Search API：按 query 搜索网页，返回结构化结果，由 DeepSeek 自研搜索引擎驱动。
+- Fetch API：抓取单个网页，以 Markdown 返回正文。
+- 两者均为原始 JSON API，使用与 DeepSeek API 相同的 Bearer 鉴权。
+- Base URL：https://api.deepseek.com
+  - Search：POST /v1/tools/search
+  - Fetch：POST /v1/tools/fetch
+- 暂不支持图片搜索（图片搜索仅可通过联网工具使用）。
 
-## 请求参数（SearchRequest）
-- query（必填）：1–128 字符，支持 site:、-site:、引号精确短语等操作符
-- count（可选）：1–50，默认 10
-- ori_question（可选）：触发搜索的用户原始问题，1–128 字符，可提升查询理解
-- localization（可选）：用于本地化结果的 IP 地址，默认空
-- need_content（可选）：是否返回页面正文 content，默认 false（此时 content 恒为空串）
+## 鉴权
+请求头：Authorization: Bearer <DeepSeek API Key>；Content-Type: application/json
 
-## 响应（SearchResponse.results[]）
-每个结果包含：
-- rerank_score：0–3 相关性综合分，≥1.5 视为高质量
-- title / url
-- snippet：100–200 字短摘要，用于 UI 展示
-- summary：600–800 字长摘要，供模型阅读
-- content：页面正文（需 need_content=true）
-- site_name / site_icon：站点名与图标，可能为 null
-- date：UTC 发布时间（RFC 3339），可能为 null
-- authority：权威等级 0–4，-1 表示未知，≥3 为高权威来源
+## Search 请求字段
+- query（必填）：1~128 个 Unicode 字符，不能全为空白，支持查询操作符。
+- count：返回条数，1~50，默认 10。
+- ori_question：触发搜索的用户原始问题（1~128 字符），提升意图理解。
+- localization：可选 IP 地址，用于本地化结果。
+- need_content：是否返回正文 content，默认 false（此时 content 为空串）。
+- 未知字段会被忽略。
 
-## 示例（Python requests）
-POST /v1/tools/search，json={"query": "...", "count": 1, "need_content": False}，超时 60s，遍历 response.json()["results"]。
+## 查询操作符
+site: / -site: / - / -"..." / "..." / lang: / after: / before:，可组合使用。
 
-## 相关
-- 指南：https://api-docs.deepseek.com/guides/search.md（查询操作符、错误处理、计费）
-- Chat Completions 中也可用服务端工具 deepseek_web_search / deepseek_read_url
+## Search 响应字段（results 数组）
+- rerank_score：0~3 相关性评分，≥1.5 为优质结果。
+- title、url、snippet（100~200 字）、summary（600~800 字）、content（正文）。
+- site_name、site_icon、date（UTC RFC 3339）、authority（0~4，-1 未知，≥3 极权威）。
+
+## Fetch 请求/响应
+- 请求：url（必填，≤8192 字符，HTTP/HTTPS，不含用户名密码）。
+- 响应：title、content（Markdown 正文）。
+
+## 错误码
+400 请求无效 / 401 密钥无效 / 402 余额不足 / 403 安全策略拒绝 / 404 无法获取内容 / 408 超时 / 413 请求体过大 / 429 QPS 超限。错误格式兼容 OpenAI。
+
+## 补充（第三方报道，非官方）
+定价约 $0.75 / 千次成功请求，每端点独立 5 QPS，仅 HTTP 200 且有结果的请求计费。
