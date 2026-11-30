@@ -44,8 +44,9 @@ function decodeEntities(s: string): string {
 
 /** 后端 1：DeepSeek 官方 Search API */
 async function searchDeepseek(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
-  const apiKey = process.env.DEEPSEEK_API_KEY ?? "";
-  if (!apiKey) throw new Error("缺少 DEEPSEEK_API_KEY");
+  // 联网工具走 DeepSeek 官方接口，用独立的 tools key（可与对话模型 key 不同）
+  const apiKey = process.env.DEEPSEEK_TOOLS_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
+  if (!apiKey) throw new Error("缺少 DEEPSEEK_TOOLS_API_KEY");
   const response = await fetch(DEEPSEEK_SEARCH_URL, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
@@ -123,7 +124,7 @@ const BACKENDS: Record<BackendName, (q: string, n: number, s: AbortSignal) => Pr
 /** 后端是否可用：bing 永远可用，其余看有没有 key。 */
 function backendAvailable(name: BackendName): boolean {
   if (name === "bing") return true;
-  if (name === "deepseek") return Boolean(process.env.DEEPSEEK_API_KEY);
+  if (name === "deepseek") return Boolean(process.env.DEEPSEEK_TOOLS_API_KEY ?? process.env.DEEPSEEK_API_KEY);
   if (name === "tavily") return Boolean(process.env.TAVILY_API_KEY);
   return false;
 }
