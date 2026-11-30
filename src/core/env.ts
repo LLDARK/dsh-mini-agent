@@ -25,7 +25,8 @@ export function loadEnv(file = ".env", cwd = process.cwd()): void {
     ) {
       value = value.slice(1, -1);
     }
-    if (key && process.env[key] === undefined) {
+    // .env 的值优先：避免残留的同名环境变量（如旧 key）覆盖掉项目配置
+    if (key) {
       process.env[key] = value;
     }
   }

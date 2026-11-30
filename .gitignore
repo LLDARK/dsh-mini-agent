@@ -5,3 +5,5 @@ node_modules/
 .harness/sessions/
 *.log
 .DS_Store
+
+.workbuddy/

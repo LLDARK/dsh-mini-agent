@@ -26,9 +26,10 @@ export const webFetchTool: Tool = {
   },
 
   async run(args, ctx): Promise<ToolResult> {
-    const apiKey = process.env.DEEPSEEK_API_KEY ?? "";
+    // 联网工具走 DeepSeek 官方接口，用独立的 tools key（可与对话模型 key 不同）
+    const apiKey = process.env.DEEPSEEK_TOOLS_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
     if (!apiKey) {
-      return { ok: false, content: "缺少 DEEPSEEK_API_KEY，无法调用 Fetch API" };
+      return { ok: false, content: "缺少 DEEPSEEK_TOOLS_API_KEY，无法调用 Fetch API" };
     }
 
     const rawUrl = String(args.url ?? "").trim();
