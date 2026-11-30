@@ -23,6 +23,7 @@ kun --help                   # 帮助
 | 只追加事件流（会话落盘、回放、压缩、分叉、修复悬空调用） | `src/core/session/` |
 | 工具注册表：schema 生成、参数校验、异常兜底 | `src/core/tools/registry.ts` |
 | **web_search**：多后端联网搜索（deepseek / bing / tavily / fusion） | `src/core/tools/web-search.ts` |
+| **image_search**：图片 / GIF 动图直链搜索（要表情包、动图链接时用） | `src/core/tools/image-search.ts` |
 | **web_fetch**：DeepSeek 官方 Fetch API，抓取网页转 Markdown | `src/core/tools/web-fetch.ts` |
 | fetch_page / read_file / write_file / list_dir（带工作区沙箱） | `src/core/tools/` |
 | 插件式装配：`createAgent()` 门面替换 provider 即可换模型 | `src/core/agent/index.ts` |
@@ -83,7 +84,7 @@ src/
     env.ts                   .env 加载器
     llm/                     DeepSeek 客户端 + 测试用脚本化模型
     session/                 事件流、投影、压缩、修复、分叉
-    tools/                   工具注册 + web_search / web_fetch / 文件工具
+    tools/                   工具注册 + web_search / image_search / web_fetch / 文件工具
     scope/                   工作区路径沙箱
     system-prompt/           运行期系统提示词
     agent-loop/              主循环（核心）
