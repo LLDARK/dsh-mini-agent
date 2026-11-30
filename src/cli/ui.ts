@@ -92,8 +92,9 @@ export function agentLog(line: string): void {
     // 每轮的上下文预算属于调试信息，C 端不展示，静默
     return;
   }
-  if ((m = line.match(/^\[tool\] (\S+) 重复调用，已拦截/))) {
-    console.log(`  ${paint("提示", "yellow")}  ${paint(`${m[1] ?? ""} 重复调用，已跳过`, "yellow")}`);
+  if ((m = line.match(/^\[tool\] (\S+) (重复调用|超出调用预算)，已拦截/))) {
+    const why = m[2] === "重复调用" ? "重复调用，已跳过" : "检索次数已够，跳过";
+    console.log(`  ${paint("提示", "yellow")}  ${paint(`${m[1] ?? ""} ${why}`, "yellow")}`);
     return;
   }
   if ((m = line.match(/^\[tool\] →\s+(\S+)\s+(.*)$/))) {
@@ -148,6 +149,7 @@ export interface ResultInfo {
   elapsed: string;
   text: string;
   files?: { path: string; url: string }[];
+  links?: { label: string; url: string }[];
 }
 
 export function result(info: ResultInfo): void {
@@ -166,6 +168,13 @@ export function result(info: ResultInfo): void {
     console.log("");
     console.log(`  ${paint("打开文件", "cyan")}  ${paint("（Ctrl+点击，或复制到浏览器）", "gray")}`);
     for (const f of missing) console.log(`  ${f.url}`);
+  }
+
+  // 兜底：用户要链接却一个地址都没给时，补平台搜索入口
+  if (info.links?.length) {
+    console.log("");
+    console.log(`  ${paint("搜索入口", "cyan")}  ${paint("（没拿到直链，点开就能找到）", "gray")}`);
+    for (const l of info.links) console.log(`  ${l.label}  ${l.url}`);
   }
 }
 
