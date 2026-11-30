@@ -1,6 +1,19 @@
-# agent-harness core（DeepSeek Harness 最小形态）
+# kun — agent-harness core（DeepSeek Harness 最小形态）
 
-对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天。
+对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天。命令行里这个 agent 叫 **kun**（英文名）。
+
+## 用 kun 启动
+
+配置好后，任意目录敲 `kun` 即可：
+
+```powershell
+kun                          # 进入交互聊天，输入 exit 退出
+kun "搜索 DeepSeek 文档并总结"   # 直接跑一个目标
+kun --task "..."             # 显式写法（等价）
+kun --help                   # 帮助
+```
+
+`kun.cmd` 是启动器：设置 Node 路径、进入项目目录、调用 `tsx src/cli.ts`。把 PATH 里的 `kun.cmd` 指向它可以全局使用。
 
 ## 已实现的能力
 
