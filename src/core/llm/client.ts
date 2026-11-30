@@ -71,7 +71,12 @@ export class DeepSeekProvider implements LlmProvider {
 
     const payload = await this.post("/chat/completions", body, signal);
     const choice = payload.choices?.[0];
-    const content = choice?.message?.content ?? "";
+    const rawContent = choice?.message?.content ?? "";
+    const rawReasoning = (choice?.message?.reasoning_content ?? "").trim();
+
+    // 推理模型偶尔把思考直接写进 content 并用 <think> 包起来，甚至只留一个孤立的 </think>。
+    // 不剥掉的话终端的回答里会混着半截推理和重复内容。
+    const split = splitInlineReasoning(rawContent);
     const toolCalls: ToolCall[] = (choice?.message?.tool_calls ?? []).map((call) => ({
       id: call.id,
       name: call.function.name,
@@ -79,9 +84,9 @@ export class DeepSeekProvider implements LlmProvider {
     }));
 
     return {
-      text: content.trim(),
+      text: split.text,
       toolCalls,
-      reasoning: (choice?.message?.reasoning_content ?? "").trim() || undefined,
+      reasoning: [rawReasoning, split.inlineThink].filter(Boolean).join("\n") || undefined,
       usage: {
         promptTokens: payload.usage?.prompt_tokens ?? 0,
         completionTokens: payload.usage?.completion_tokens ?? 0,
@@ -129,6 +134,28 @@ export class DeepSeekProvider implements LlmProvider {
 
     throw lastError ?? new Error("DeepSeek 调用失败");
   }
+}
+
+/**
+ * 把混在正文里的思考剥离出来。
+ *
+ * 推理模型偶尔不走 reasoning_content，而是直接在 content 里写 `<think>…</think>`，
+ * 甚至只留一个孤立的 `</think>`（前面是半截推理）。这些都会原样打到终端，
+ * 表现为"回答里混着一段重复的自我分析"。这里统一拆成 text + inlineThink。
+ */
+export function splitInlineReasoning(raw: string): { text: string; inlineThink: string } {
+  const inlineThink = [...raw.matchAll(/<think>([\s\S]*?)<\/think>/gi)]
+    .map((match) => (match[1] ?? "").trim())
+    .filter(Boolean)
+    .join("\n");
+
+  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  // 只剩一个闭合标签时，它前面的都是推理，取之后的内容作为正文
+  const danglingEnd = text.lastIndexOf("</think>");
+  if (danglingEnd >= 0) text = text.slice(danglingEnd + "</think>".length).trim();
+  text = text.replace(/<\/?think>/gi, "").trim();
+
+  return { text, inlineThink };
 }
 
 function toWireMessage(message: ChatMessage): Record<string, unknown> {
