@@ -23,7 +23,7 @@ interface RawToolCall {
 
 interface RawCompletion {
   choices?: Array<{
-    message?: { content?: string | null; tool_calls?: RawToolCall[] };
+    message?: { content?: string | null; reasoning_content?: string | null; tool_calls?: RawToolCall[] };
     finish_reason?: string;
   }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -78,6 +78,7 @@ export class DeepSeekProvider implements LlmProvider {
     return {
       text: content.trim(),
       toolCalls,
+      reasoning: (choice?.message?.reasoning_content ?? "").trim() || undefined,
       usage: {
         promptTokens: payload.usage?.prompt_tokens ?? 0,
         completionTokens: payload.usage?.completion_tokens ?? 0,
