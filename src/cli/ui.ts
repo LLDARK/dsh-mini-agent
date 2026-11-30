@@ -141,8 +141,8 @@ export function agentLog(line: string): void {
     return;
   }
   if (line.startsWith("[loop] ")) {
-    // 内部自我修正（如补写文件）属于机制细节，C 端不展示
-    if (line.includes("补一轮")) return;
+    // 内部自我修正（如补写文件、检索饱和催收尾）属于机制细节，C 端不展示
+    if (line.includes("补一轮") || line.includes("饱和")) return;
     console.log(`  ${paint("提示", "yellow")}  ${paint(line.slice(7).replace(/停止$/, "已停止，先给出已有结论"), "yellow")}`);
     return;
   }

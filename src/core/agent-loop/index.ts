@@ -54,6 +54,12 @@ export interface SuggestedLink {
 const SEARCH_TOOLS = new Set(["web_search", "image_search", "web_fetch", "fetch_page"]);
 
 /**
+ * 单工具硬上限。图片搜索尤其要早停：搜不到就是搜不到，反复换词只是把几十秒拖成几分钟。
+ * 网页搜索允许查得多一些，因为多源核对确实需要次数。
+ */
+const TOOL_BUDGET_CAP: Record<string, number> = { image_search: 4 };
+
+/**
  * 默认预算。都刻意给得宽：V4.1-Flash 有 1M 上下文，真正卡住体验的是"预算太小导致
  * 查一半就被迫收尾"，而不是请求太贵。需要收紧时用 KUN_MAX_TURNS /
  * KUN_MAX_INPUT_TOKENS / KUN_SEARCH_BUDGET 覆盖，不必改代码。
@@ -119,6 +125,9 @@ export class AgentLoop {
     const wanted = detectDeliverables(goal);
     let nudged = false;
     const counts = new Map<string, number>();
+    // 检索饱和判定：连续几轮都拿不到新链接，说明再换源也没用
+    const seenUrls = new Set<string>();
+    let dryRetrievals = 0;
     const withLinks = (text: string): SuggestedLink[] =>
       wanted.includes("link") && !hasUrl(text) ? buildSearchLinks(goal) : [];
 
@@ -165,7 +174,8 @@ export class AgentLoop {
           // 检索类工具有调用预算：模型很容易为同一个问题反复换词，把轮数全烧光还产不出结论。
           // 超预算后不再执行，直接把"该收尾了"作为工具结果回灌，逼它用已有信息作答。
           const used = counts.get(call.name) ?? 0;
-          if (SEARCH_TOOLS.has(call.name) && used >= this.searchBudget) {
+          const cap = Math.min(this.searchBudget, TOOL_BUDGET_CAP[call.name] ?? this.searchBudget);
+          if (SEARCH_TOOLS.has(call.name) && used >= cap) {
             this.session.append({
               type: "tool.result",
               callId: call.id,
@@ -176,9 +186,23 @@ export class AgentLoop {
             this.log(`[tool] ${call.name} 超出调用预算，已拦截`);
             continue;
           }
-          await this.executeTool(call, files);
+          const content = await this.executeTool(call, files);
           counts.set(call.name, used + 1);
           toolCalls += 1;
+          if (SEARCH_TOOLS.has(call.name)) {
+            dryRetrievals = collectNewUrls(content, seenUrls) > 0 ? 0 : dryRetrievals + 1;
+          }
+        }
+
+        // 连续两轮检索都没有新链接：公开渠道已挖到底，再怎么换源也是白跑。
+        // 用一条 user 提示催它收尾，比继续放任它换关键词更快也更省额度。
+        if (dryRetrievals >= 2) {
+          dryRetrievals = 0;
+          this.session.append({
+            type: "user.message",
+            text: "（系统提示）最近几次检索都没有出现新链接，说明公开渠道基本已经挖到底了。不要再换关键词或换站点，立刻用已经拿到的结果回答：说清找到了什么、没找到什么；地址只给最相关的 2~3 条。",
+          });
+          this.log("[loop] 检索已饱和，提示收尾");
         }
       }
 
@@ -198,7 +222,7 @@ export class AgentLoop {
               {
                 role: "user",
                 content:
-                  "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把有用的信息讲清楚；凡是已经拿到的链接，一行一个原样列出。",
+                  "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把结论讲清楚；链接只挑最相关的 2~3 条给出，不要全部罗列。",
               },
             ],
             tools: [],
@@ -252,12 +276,12 @@ export class AgentLoop {
     }
   }
 
-  private async executeTool(call: ToolCall, files: WrittenFile[]): Promise<void> {
+  private async executeTool(call: ToolCall, files: WrittenFile[]): Promise<string> {
     if (this.guard.observe(call)) {
       const content = `[loop-guard] 检测到重复调用：${call.name} 参数与上一轮完全相同，本次跳过。请换一种做法或直接给出结论。`;
       this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
       this.log(`[tool] ${call.name} 重复调用，已拦截`);
-      return;
+      return content;
     }
 
     this.log(`[tool] → ${call.name} ${summarizeArgs(call.name, call.arguments)}`);
@@ -280,7 +304,28 @@ export class AgentLoop {
       content: result.content,
     });
     this.log(`[tool] ← ${call.name} ${result.ok ? "ok" : "failed"} ${result.content.length} 字符`);
+    return result.content;
   }
+}
+
+/**
+ * 统计这次结果里有多少条「没见过」的链接，并记进 seen。
+ *
+ * 用途：判断检索是不是已经挖到底。模型搜不到东西时的本能反应是换关键词、换站点、
+ * 再抓一遍，十几次下来几十秒就没了，结论却一个字没多。只要连续几轮都没新链接，
+ * 就说明公开渠道确实没有更多了，该收尾。
+ */
+export function collectNewUrls(content: string, seen: Set<string>): number {
+  const urls = content.match(/https?:\/\/[^\s"'<>）)】\]]+/g) ?? [];
+  let fresh = 0;
+  for (const raw of urls) {
+    // 去掉 query/hash 再去重：同一个文件带不同水印参数不该算两条
+    const key = raw.replace(/[?#].*$/, "").replace(/\/$/, "").toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    fresh += 1;
+  }
+  return fresh;
 }
 
 function clip(text: string, max: number): string {
@@ -330,11 +375,11 @@ function deliverableHint(missing: Deliverable[]): string {
     todo.push("调用 write_file 把内容写成文件，再用返回的 file:// 链接回复，不要只说「已保存」");
   }
   if (missing.includes("image")) {
-    todo.push("调用 image_search 拿到图片直链，一行一个原样列出，不要改写成文字描述");
+    todo.push("调用 image_search，然后只挑最匹配的 2~3 条直链给出，不要全列，也不要改写成文字描述");
   }
   if (missing.includes("link")) {
     todo.push(
-      "给出能点开的地址：有直链就给直链；没有就给该平台搜索页（如 https://search.bilibili.com/all?keyword=关键词）",
+      "给出能点开的地址：有直链就给最相关的 2~3 条；一条都没有才给该平台的搜索页（如 https://search.bilibili.com/all?keyword=关键词）",
     );
   }
   return `（系统提示）用户要的是可以直接用的交付物，你现在只给了说明，还缺：${todo.join("；")}。这一轮补齐，不要再用文字代替。`;
@@ -352,14 +397,15 @@ export function extractKeywords(goal: string): string {
   return (cleaned || goal).slice(0, 60);
 }
 
-/** 拿不到直链时的可点入口：搜索页一定能打开，用户一步就能找到目标。 */
+/**
+ * 拿不到直链时的可点入口。
+ * 只给两个最常用的平台：兜底是「帮你找到」而不是「给你一堆链接」，多了反而变成噪声。
+ */
 export function buildSearchLinks(goal: string): SuggestedLink[] {
   const q = encodeURIComponent(extractKeywords(goal));
   return [
     { label: "B 站搜索", url: `https://search.bilibili.com/all?keyword=${q}` },
     { label: "抖音搜索", url: `https://www.douyin.com/search/${q}` },
-    { label: "微博搜索", url: `https://s.weibo.com/weibo?q=${q}` },
-    { label: "全网搜索", url: `https://www.bing.com/search?q=${q}` },
   ];
 }
 

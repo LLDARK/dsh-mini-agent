@@ -55,6 +55,8 @@ test("兜底搜索入口：关键词要剥掉指令词，地址里不能留空�
 
   const links = buildSearchLinks("喝大水，练薄肌，睡大觉理论原版视频链接");
   assert.ok(links.length > 0);
+  // 兜底入口是「帮你找到」，不是「给你一堆搜索页」——多了就是噪声
+  assert.ok(links.length <= 2, `兜底入口最多 2 个，实际 ${links.length} 个`);
   for (const link of links) {
     assert.match(link.url, /^https:\/\//);
     assert.ok(!/\s/.test(link.url), `地址里不能有空格：${link.url}`);
