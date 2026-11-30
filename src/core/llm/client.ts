@@ -49,7 +49,8 @@ export class DeepSeekProvider implements LlmProvider {
     this.model = options.model ?? process.env.DEEPSEEK_MODEL ?? "deepseek-flash";
     this.temperature = options.temperature ?? 0.2;
     this.maxRetries = options.maxRetries ?? 3;
-    this.timeoutMs = options.timeoutMs ?? 90_000;
+    // 上下文放宽后单次请求的输入变大、推理更长，90 秒容易在中途被掐断
+    this.timeoutMs = options.timeoutMs ?? (Number(process.env.KUN_TIMEOUT_MS) || 180_000);
     this.name = `deepseek:${this.model}`;
   }
 
