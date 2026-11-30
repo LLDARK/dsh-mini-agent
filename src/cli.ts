@@ -8,7 +8,6 @@
  */
 import { loadEnv } from "./core/env";
 import { createAgent } from "./core/agent";
-import { summarizeToolHistory } from "./core/session/tool-history";
 import { createInterface } from "node:readline/promises";
 import * as ui from "./cli/ui";
 
@@ -134,9 +133,6 @@ async function runOnce(agent: ReturnType<typeof createAgent>, goal: string): Pro
     text: result.text,
   });
 
-  const history = summarizeToolHistory(agent.session.all);
-  ui.toolTable(history);
-  ui.sessionLine(agent.session.size, agent.session.file);
   console.log("");
 }
 

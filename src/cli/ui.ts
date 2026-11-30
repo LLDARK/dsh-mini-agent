@@ -74,14 +74,22 @@ export function goal(text: string): void {
 export function agentLog(line: string): void {
   let m: RegExpMatchArray | null;
 
-  if ((m = line.match(/^\[turn (\d+)\]\s+assistant:\s*(.*)$/))) {
-    console.log(`  ${paint(`第 ${m[1] ?? ""} 轮`, "cyan")}  ${paint("助手", "green")}  ${m[2] ?? ""}`);
+  // 深度思考：类似 DeepSeek C 端，灰字缩进展示；思考内容可能很长，按句号/换行拆行
+  if (line.startsWith("[reasoning] ")) {
+    const thought = line.slice("[reasoning] ".length);
+    console.log(`  ${paint("◈ 深度思考", "gray")}`);
+    for (const raw of thought.split(/\n|(?<=[。！？.!?])\s+/)) {
+      const t = raw.trim();
+      if (t) console.log(`     ${paint(t, "dim")}`);
+    }
+    return;
+  }
+  if (line.match(/^\[turn (\d+)\]\s+assistant:/)) {
+    // 回答预览与末尾完整回答重复，静默（C 端只在最后给完整回答）
     return;
   }
   if ((m = line.match(/^\[turn (\d+)\]\s+(.*)$/))) {
-    // "context 2 条消息 / ~664 tokens" -> "上下文 2 条消息 / ~664 词元"
-    const detail = (m[2] ?? "").replace(/^context\b/, "上下文").replace(/\btokens\b/g, "词元");
-    console.log(`  ${paint(`第 ${m[1] ?? ""} 轮`, "cyan")}  ${paint(detail, "dim")}`);
+    // 每轮的上下文预算属于调试信息，C 端不展示，静默
     return;
   }
   if ((m = line.match(/^\[tool\] →\s+(\S+)\s+(.*)$/))) {
@@ -132,13 +140,9 @@ export interface ResultInfo {
 }
 
 export function result(info: ResultInfo): void {
-  section("结果");
-  const ok = info.reason === "completed";
-  const mark = ok ? paint("✓", "green") : paint("!", "yellow");
-  console.log(
-    `  ${mark} ${paint(reasonZh(info.reason), ok ? "green" : "yellow")}  ` +
-    paint(`· ${info.turns} 轮 · ${info.toolCalls} 次工具调用 · ${info.elapsed} 秒`, "gray"),
-  );
+  // C 端风格：只给一个轻量的"回答"标识 + 耗时，不展示轮数/工具调用等技术统计
+  console.log("");
+  console.log(`  ${paint("✦ 回答", "cyan")}  ${paint(`· ${info.elapsed} 秒`, "gray")}`);
   console.log("");
   for (const line of (info.text || "（模型未给出文字结论）").split("\n")) {
     console.log(`  ${line}`);
