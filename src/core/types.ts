@@ -68,6 +68,8 @@ export interface LlmReply {
   text: string;
   toolCalls: ToolCall[];
   usage?: LlmUsage;
+  /** 模型思考过程（reasoning_content），可选；DeepSeek V4.1-Flash 等推理模型会返回。 */
+  reasoning?: string;
 }
 
 /** 模型提供方抽象：真实 DeepSeek 与测试用脚本化模型都实现它，agent loop 不关心是谁。 */
