@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { AgentLoop } from "../src/core/agent-loop";
+import { AgentLoop, collectNewUrls } from "../src/core/agent-loop";
 import { ScriptedProvider, callTool, say } from "../src/core/llm/scripted";
 import { Session } from "../src/core/session";
 import { createDefaultRegistry } from "../src/core/tools";
@@ -117,6 +117,14 @@ test("agent loop：同参数允许重试一次，第三次才按重复拦截", a
   const blocked = listResults.filter((event) => !event.ok && /loop-guard/.test(event.content));
   assert.equal(executed.length, 2, "前两次同参数调用应当真的执行，不能一上手就跳过");
   assert.equal(blocked.length, 1, "第三次同参数调用才应被判定为原地打转");
+});
+
+test("检索饱和判定：同一文件的不同参数不算新链接", () => {
+  const seen = new Set<string>();
+  assert.equal(collectNewUrls("https://imgs.a.com/x.gif?watermark/2/text/abc", seen), 1);
+  assert.equal(collectNewUrls("https://imgs.a.com/x.gif?imageView2/2/w/200", seen), 0, "同一文件带不同参数不能算新");
+  assert.equal(collectNewUrls("https://b.com/y 和 https://c.com/z", seen), 2);
+  assert.equal(collectNewUrls("这次没有任何地址", seen), 0);
 });
 
 test("agent loop：第二次提问不继承上一轮的重复判定", async () => {
