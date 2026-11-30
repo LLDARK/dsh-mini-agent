@@ -21,9 +21,19 @@ interface CliOptions {
 function parseArgs(argv: string[]): CliOptions {
   const options: CliOptions = { workspace: process.cwd(), maxTurns: 6 };
 
+  // 这些选项后面跟一个值，值不能被当成任务目标
+  const VALUE_OPTIONS = new Set(["--task", "--workspace", "--session", "--max-turns"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = argv[i + 1];
+    const prev = argv[i - 1];
+    if (arg === undefined) continue;
+    // kun "目标文字" —— 第一个既不是选项、也不是选项值的参数，直接当作任务目标
+    const isOptionValue = prev !== undefined && VALUE_OPTIONS.has(prev);
+    if (!arg.startsWith("--") && !isOptionValue && options.task === undefined) {
+      options.task = arg;
+      continue;
+    }
     switch (arg) {
       case "--task":
         options.task = next;
@@ -59,19 +69,22 @@ function parseArgs(argv: string[]): CliOptions {
 }
 
 function printHelp(): void {
-  console.log(`agent-harness core v0.1
+  console.log(`kun v0.1 — 基于 dsh core 的命令行 agent
 
 用法:
-  tsx src/cli.ts --task "<目标>" [--max-turns 6] [--workspace .] [--session <id>]
+  kun "<目标>"              # 直接跑一个目标（交互模式下也可连续对话）
+  kun --task "<目标>"        # 同上，显式写法
+  kun                        # 进入交互聊天，输入 exit 退出
 
 示例:
-  tsx src/cli.ts --task "抓取 https://example.com 并总结页面内容，保存到 out/example.md"`);
+  kun "抓取 https://example.com 并总结页面内容"
+  kun --task "搜索 DeepSeek 文档并用 web_fetch 读原文"`);
 }
 
 function banner(options: CliOptions, model: string): void {
   const line = "─".repeat(60);
   console.log(`┌${line}`);
-  console.log(`│ agent-harness core · 最小实现`);
+  console.log(`│ kun · dsh core 最小实现`);
   console.log(`│ provider : ${model}`);
   console.log(`│ workspace: ${options.workspace}`);
   console.log(`│ maxTurns : ${options.maxTurns}`);
