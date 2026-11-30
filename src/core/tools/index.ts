@@ -2,12 +2,14 @@
 import { ToolRegistry } from "./registry";
 import { listDirTool, readFileTool, writeFileTool } from "./fs-tools";
 import { fetchPageTool } from "./fetch-page";
+import { imageSearchTool } from "./image-search";
 import { webSearchTool } from "./web-search";
 import { webFetchTool } from "./web-fetch";
 
 export function createDefaultRegistry(): ToolRegistry {
   return new ToolRegistry()
     .register(webSearchTool)
+    .register(imageSearchTool)
     .register(webFetchTool)
     .register(fetchPageTool)
     .register(writeFileTool)
