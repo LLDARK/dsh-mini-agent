@@ -131,6 +131,7 @@ async function runOnce(agent: ReturnType<typeof createAgent>, goal: string): Pro
     toolCalls: result.toolCalls,
     elapsed,
     text: result.text,
+    files: result.files,
   });
 
   console.log("");

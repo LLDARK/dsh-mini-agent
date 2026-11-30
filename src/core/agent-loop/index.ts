@@ -31,6 +31,13 @@ export interface RunResult {
   turns: number;
   toolCalls: number;
   reason: "completed" | "max-turns" | "error";
+  /** 本次运行真正落盘的文件。CLI 用它兜底输出可点击链接，不依赖模型自己在回答里写。 */
+  files: WrittenFile[];
+}
+
+export interface WrittenFile {
+  path: string;
+  url: string;
 }
 
 export class AgentLoop {
@@ -72,6 +79,11 @@ export class AgentLoop {
     let turns = 0;
     let toolCalls = 0;
     let lastText = "";
+    const files: WrittenFile[] = [];
+    // 用户明确要「生成文件/能直接打开的链接」时，模型常常只回一段文字就收工。
+    // 这里记下意图，若它真没落盘就补一轮，避免"说了保存却没有文件、也点不开"。
+    const wantsFile = wantsFileOutput(goal);
+    let nudged = false;
 
     try {
       for (let turn = 1; turn <= this.maxTurns; turn += 1) {
@@ -100,23 +112,33 @@ export class AgentLoop {
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
+          if (wantsFile && files.length === 0 && !nudged) {
+            nudged = true;
+            this.session.append({
+              type: "user.message",
+              text: "（系统提示）用户要求生成文件，但你还没有调用 write_file。现在必须调用 write_file 把内容写入文件；写完后在回答里先用两三句话说明文件里写了什么，再单独一行给出工具返回的 file:// 链接。不要说「已保存」却不给文件。",
+            });
+            this.log("[loop] 该任务要求产出文件，补一轮强制落盘");
+            turn -= 1; // 这一轮不算数，把机会还给模型
+            continue;
+          }
           this.session.append({ type: "turn.end", reason: "completed", turns });
-          return { text: reply.text, turns, toolCalls, reason: "completed" };
+          return { text: reply.text, turns, toolCalls, reason: "completed", files };
         }
 
         for (const call of reply.toolCalls) {
-          await this.executeTool(call);
+          await this.executeTool(call, files);
           toolCalls += 1;
         }
       }
 
       this.session.append({ type: "turn.end", reason: "max-turns", turns });
       this.log(`[loop] 达到最大轮数 ${this.maxTurns}，停止`);
-      return { text: lastText, turns, toolCalls, reason: "max-turns" };
+      return { text: lastText, turns, toolCalls, reason: "max-turns", files };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.session.append({ type: "turn.end", reason: "error", turns, detail });
-      return { text: lastText, turns, toolCalls, reason: "error" };
+      return { text: lastText, turns, toolCalls, reason: "error", files };
     }
   }
 
@@ -151,7 +173,7 @@ export class AgentLoop {
     }
   }
 
-  private async executeTool(call: ToolCall): Promise<void> {
+  private async executeTool(call: ToolCall, files: WrittenFile[]): Promise<void> {
     if (this.guard.observe(call)) {
       const content = `[loop-guard] 检测到重复调用：${call.name} 参数与上一轮完全相同，本次跳过。请换一种做法或直接给出结论。`;
       this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
@@ -164,6 +186,12 @@ export class AgentLoop {
       workspace: this.workspace,
       sessionId: this.session.id,
     });
+
+    // 写文件成功就把可直接点击的链接记下来，最后由 CLI 兜底展示
+    if (call.name === "write_file" && result.ok) {
+      const url = String(result.meta?.url ?? "");
+      if (url) files.push({ path: String(result.meta?.path ?? ""), url });
+    }
 
     this.session.append({
       type: "tool.result",
@@ -179,6 +207,16 @@ export class AgentLoop {
 function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+/**
+ * 目标里是否明确要求产出文件。
+ * 命中时若模型只回了文字没落盘，run() 会补一轮强制写文件，避免"说已保存却没有文件"。
+ */
+function wantsFileOutput(goal: string): boolean {
+  return /(保存|写入|存成|存为|导出|落盘|整理成(?:一份)?(?:文件|文档|笔记|报告|清单)|生成(?:一份)?(?:文件|文档|笔记|报告)|(?:能|可以)直接(?:打开|点开)的?(?:链接|文件|网址)|save\s+(?:it\s+)?(?:to|as)|write\s+(?:it\s+)?to)/i.test(
+    goal,
+  );
 }
 
 /** 工具参数摘要：长内容写文件只显示路径+字数，避免整段正文刷屏终端。 */

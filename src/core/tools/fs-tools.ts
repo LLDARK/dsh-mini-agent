@@ -1,6 +1,7 @@
 /** 文件读写工具：路径一律过 scope 校验，越界直接失败。 */
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createScope } from "../scope";
 import { ScopeViolation } from "../scope";
 import type { Tool, ToolResult } from "../types";
@@ -49,10 +50,18 @@ export const writeFileTool: Tool = {
     const content = String(args.content);
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, content, "utf8");
+    const rel = scope.relative(file);
+    // 同时给出绝对路径和 file:// 链接：用户要"能直接打开的链接"时，模型手上必须有可直接引用的 URL，
+    // 只给相对路径它就只能含糊地说"已保存"，终端里也点不开。
+    const link = pathToFileURL(file).href;
     return {
       ok: true,
-      content: `已写入 ${scope.relative(file)}（${Buffer.byteLength(content)} 字节）`,
-      meta: { path: scope.relative(file) },
+      content: [
+        `已写入 ${rel}（${Buffer.byteLength(content)} 字节）`,
+        `绝对路径：${file}`,
+        `打开链接：${link}`,
+      ].join("\n"),
+      meta: { path: rel, absPath: file, url: link, bytes: Buffer.byteLength(content) },
     };
   },
 };

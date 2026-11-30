@@ -112,7 +112,8 @@ export function agentLog(line: string): void {
     return;
   }
   if (line.startsWith("[loop] ")) {
-    // "达到最大轮数 6，停止" -> 友好提示
+    // 内部自我修正（如补写文件）属于机制细节，C 端不展示
+    if (line.includes("补一轮")) return;
     console.log(`  ${paint("提示", "yellow")}  ${paint(line.slice(7).replace(/停止$/, "已停止，先给出已有结论"), "yellow")}`);
     return;
   }
@@ -146,6 +147,7 @@ export interface ResultInfo {
   toolCalls: number;
   elapsed: string;
   text: string;
+  files?: { path: string; url: string }[];
 }
 
 export function result(info: ResultInfo): void {
@@ -153,8 +155,17 @@ export function result(info: ResultInfo): void {
   console.log("");
   console.log(`  ${paint("✦ 回答", "cyan")}  ${paint(`· ${info.elapsed} 秒`, "gray")}`);
   console.log("");
-  for (const line of (info.text || "（模型未给出文字结论）").split("\n")) {
+  const text = info.text || "（模型未给出文字结论）";
+  for (const line of text.split("\n")) {
     console.log(`  ${line}`);
+  }
+
+  // 兜底：模型写了文件却没在回答里贴链接时，这里补上可直接点击的地址
+  const missing = (info.files ?? []).filter((f) => f.url && !text.includes(f.url));
+  if (missing.length > 0) {
+    console.log("");
+    console.log(`  ${paint("打开文件", "cyan")}  ${paint("（Ctrl+点击，或复制到浏览器）", "gray")}`);
+    for (const f of missing) console.log(`  ${f.url}`);
   }
 }
 
