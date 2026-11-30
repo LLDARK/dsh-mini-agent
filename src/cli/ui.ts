@@ -92,6 +92,10 @@ export function agentLog(line: string): void {
     // 每轮的上下文预算属于调试信息，C 端不展示，静默
     return;
   }
+  if ((m = line.match(/^\[tool\] (\S+) 重复调用，已拦截/))) {
+    console.log(`  ${paint("提示", "yellow")}  ${paint(`${m[1] ?? ""} 重复调用，已跳过`, "yellow")}`);
+    return;
+  }
   if ((m = line.match(/^\[tool\] →\s+(\S+)\s+(.*)$/))) {
     console.log(`    ${paint("├─", "blue")} ${paint("调用", "blue")}  ${paint(m[1] ?? "", "cyan")} ${paint(m[2] ?? "", "dim")}`);
     return;
@@ -107,8 +111,13 @@ export function agentLog(line: string): void {
     console.log(`    ${paint("└─", "blue")} ${mark} ${paint(m[1] ?? "", "cyan")} ${paint(detail, ok ? "green" : "red")}`);
     return;
   }
-  if ((m = line.match(/^\[context\]\s+(.*)$/))) {
-    console.log(`  ${paint("上下文", "yellow")}  ${paint(m[1] ?? "", "dim")}`);
+  if (line.startsWith("[loop] ")) {
+    // "达到最大轮数 6，停止" -> 友好提示
+    console.log(`  ${paint("提示", "yellow")}  ${paint(line.slice(7).replace(/停止$/, "已停止，先给出已有结论"), "yellow")}`);
+    return;
+  }
+  if (line.startsWith("[context] ")) {
+    // 上下文压缩属于内部机制，C 端不展示，静默
     return;
   }
   if ((m = line.match(/^\[session\]\s+(.*)$/))) {
