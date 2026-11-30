@@ -2,7 +2,7 @@
  * core/llm/client.ts —— DeepSeek Chat Completions 客户端。
  *
  * 只依赖内置 fetch，不引 SDK：请求体、tool_calls 解析、重试策略都在这里收敛，
- * 换模型（deepseek-chat / deepseek-reasoner / 其他 OpenAI 兼容服务）只改 baseUrl 与 model。
+ * 换模型（deepseek-flash=V4.1-Flash / deepseek-v4-pro / 其他 OpenAI 兼容服务）只改 baseUrl 与 model。
  */
 import type { ChatMessage, LlmProvider, LlmReply, LlmRequest, ToolCall } from "../types";
 
@@ -46,7 +46,7 @@ export class DeepSeekProvider implements LlmProvider {
     }
     this.apiKey = apiKey;
     this.baseUrl = (options.baseUrl ?? process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com").replace(/\/$/, "");
-    this.model = options.model ?? process.env.DEEPSEEK_MODEL ?? "deepseek-chat";
+    this.model = options.model ?? process.env.DEEPSEEK_MODEL ?? "deepseek-flash";
     this.temperature = options.temperature ?? 0.2;
     this.maxRetries = options.maxRetries ?? 3;
     this.timeoutMs = options.timeoutMs ?? 90_000;
