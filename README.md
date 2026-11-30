@@ -34,7 +34,7 @@ kun --help                   # 帮助
 
 | 后端 | 说明 | 需要的 key |
 |---|---|---|
-| `deepseek` | DeepSeek 官方 Search API | `DEEPSEEK_API_KEY` |
+| `deepseek` | DeepSeek 官方 Search API | `DEEPSEEK_TOOLS_API_KEY` |
 | `bing` | Bing 结果页抓取 | 无（免费兜底） |
 | `tavily` | Tavily Search API | `TAVILY_API_KEY` |
 | `fusion` | 并发调用所有可用后端，按 URL 去重合并 | 自动跳过没 key 的后端 |
@@ -44,6 +44,16 @@ kun --help                   # 帮助
 - 模型调用时传 `backend` 参数覆盖
 
 融合实现要点：`Promise.allSettled` 并发、按 URL 归一化去重、逐个后端记录成功/失败，单个后端失败不影响整体。Fetch 统一走 DeepSeek 官方接口。
+
+### 双 key 设计（对话与联网分开）
+
+- **对话模型**：`DEEPSEEK_API_KEY` + `DEEPSEEK_BASE_URL` + `DEEPSEEK_MODEL`
+  - 默认走阿里云百炼 OpenAI 兼容端点 `https://dashscope.aliyuncs.com/compatible-mode/v1`，模型 `deepseek-v4.1-flash`（即 V4.1-Flash）
+  - 换成 DeepSeek 官方：`BASE_URL=https://api.deepseek.com`、`MODEL=deepseek-flash`
+- **联网工具**：`DEEPSEEK_TOOLS_API_KEY`（独立的 DeepSeek 官方 key）
+  - 阿里云 key 调不了 DeepSeek 的 `/v1/tools/search` 和 `/v1/tools/fetch`，所以工具用单独的 key
+  - 不填则回退用 `DEEPSEEK_API_KEY`（单 key 场景仍可用）
+- `.env` 的值会覆盖同名环境变量，改完配置直接生效。
 
 
 ## 运行
