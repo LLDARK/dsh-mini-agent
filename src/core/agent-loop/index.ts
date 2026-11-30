@@ -105,7 +105,7 @@ export class AgentLoop {
         turns = turn;
         this.repairIfNeeded();
 
-        const prepared = this.prepare();
+        const prepared = this.prepare(goal);
         this.log(
           `[turn ${turn}] context ${prepared.messages.length} 条消息 / ~${prepared.estimatedTokens} tokens`,
         );
@@ -169,7 +169,7 @@ export class AgentLoop {
       if (!String(lastAssistant?.text ?? "").trim()) {
         try {
           this.log("[loop] 补一轮收尾");
-          const prepared = this.prepare();
+          const prepared = this.prepare(goal);
           const final = await this.provider.chat({
             messages: [
               ...prepared.messages,
@@ -200,7 +200,7 @@ export class AgentLoop {
   }
 
   /** 投影 + 预算检查；真的丢了消息才写一条 context.compacted，避免事件流被噪声塞满。 */
-  private prepare(): ReturnType<typeof prepareContext> {
+  private prepare(anchorText: string): ReturnType<typeof prepareContext> {
     const systemPrompt = buildSystemPrompt({
       workspace: this.workspace,
       tools: this.registry.schemas(),
@@ -208,7 +208,7 @@ export class AgentLoop {
       model: this.provider.name,
     });
 
-    const prepared = prepareContext(this.session.all, { systemPrompt, ...this.contextOptions });
+    const prepared = prepareContext(this.session.all, { systemPrompt, ...this.contextOptions, anchorText });
 
     if (prepared.droppedMessages > 0) {
       this.session.append({
