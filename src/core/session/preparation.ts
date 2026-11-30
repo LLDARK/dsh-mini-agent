@@ -84,11 +84,18 @@ export function prepareContext(
 
   const budget = options.maxInputTokens - estimateTokens(options.systemPrompt);
   let droppedMessages = 0;
-  while (groups.length > 1 && countTokens(groups.flat()) > budget) {
+
+  // 锚点保护：第一条 user 消息就是用户的目标。一次搜索就能返回上万字符，
+  // 按预算丢弃时它往往第一个被丢，模型随即"忘了用户在问什么"，开始自顾自讲背景。
+  // 所以无论预算多紧，目标这一条永远保留。
+  const anchorIndex = groups.findIndex((group) => group.length === 1 && group[0]?.role === "user");
+  const anchor = anchorIndex >= 0 ? groups.splice(anchorIndex, 1)[0] : undefined;
+
+  while (groups.length > 0 && countTokens([...(anchor ?? []), ...groups.flat()]) > budget) {
     droppedMessages += groups.shift()!.length;
   }
 
-  const kept = groups.flat();
+  const kept = [...(anchor ?? []), ...groups.flat()];
 
   const messages: ChatMessage[] = [{ role: "system", content: options.systemPrompt }, ...kept];
 
