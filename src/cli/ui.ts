@@ -70,17 +70,45 @@ export function goal(text: string): void {
   console.log(`  ${paint("❯", "magenta")}  ${paint(text, "white")}`);
 }
 
+/**
+ * 把一段思考压成可读的几行。
+ *
+ * 推理模型对简单问题也会写一长段自我检查（"要不要写文件""要不要给链接"），
+ * 全铺到终端会把真正的回答挤走。所以：短思考原样显示，长思考只留头尾。
+ */
+export function foldThought(
+  thought: string,
+  options: { max?: number; head?: number; tail?: number } = {},
+): string[] {
+  const max = options.max ?? 4;
+  const head = options.head ?? 3;
+  const tail = options.tail ?? 1;
+  // 中文思考里句号后面通常不带空格，所以按「行 + 中文句末标点」切，而不是按空白切。
+  // 半角 ? 不参与切分：它常出现在 URL 的查询串里，切开会把链接截断。
+  const parts = thought
+    .split(/\n/)
+    .flatMap((line) => line.match(/[^。！？!]+[。！？!]*/g) ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (parts.length <= max) return parts;
+  const hidden = parts.length - head - tail;
+  if (hidden <= 0) return parts;
+  return [...parts.slice(0, head), `…（另有 ${hidden} 句推理，已折叠）`, ...parts.slice(-tail)];
+}
+
 /** 把 agent-loop 的裸日志行美化成中文：轮次 / 工具调用 / 工具结果 / 上下文。 */
 export function agentLog(line: string): void {
   let m: RegExpMatchArray | null;
 
-  // 深度思考：类似 DeepSeek C 端，灰字缩进展示；思考内容可能很长，按句号/换行拆行
+  // 深度思考：类似 DeepSeek C 端，灰字缩进展示
   if (line.startsWith("[reasoning] ")) {
+    // 想完全静音思考过程时（只看问答），设 KUN_HIDE_THOUGHT=1
+    if (process.env.KUN_HIDE_THOUGHT === "1") return;
     const thought = line.slice("[reasoning] ".length);
     console.log(`  ${paint("◈ 深度思考", "gray")}`);
-    for (const raw of thought.split(/\n|(?<=[。！？.!?])\s+/)) {
-      const t = raw.trim();
-      if (t) console.log(`     ${paint(t, "dim")}`);
+    for (const part of foldThought(thought)) {
+      const folded = part.startsWith("…（另有");
+      console.log(`     ${paint(part, folded ? "gray" : "dim")}`);
     }
     return;
   }
