@@ -7,6 +7,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+/**
+ * 读取正整数型环境变量（如轮数、上下文预算）。
+ * 缺失、非法或非正数时回退到 fallback，避免一个手滑的值把循环卡死。
+ */
+export function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
 export function loadEnv(file = ".env", cwd = process.cwd()): void {
   const path = resolve(cwd, file);
   if (!existsSync(path)) return;
