@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 set "PATH=C:\Users\ZFK\.workbuddy\binaries\node\versions\22.22.2-6;%PATH%"
-cd /d "C:\Users\ZFK\WorkBuddy\2026-11-26-17-28-55\dsh-mini-agent"
+cd /d "C:\Users\ZFK\dsh-mini-agent"
 
 echo.
 echo ============================================================
@@ -21,7 +21,7 @@ echo.
 echo ============================================================
 echo   [3/4] web_search (fusion: deepseek+bing+tavily) + web_fetch + write_file
 echo ============================================================
-call npx tsx src/cli.ts --task "Search web for DeepSeek Search API docs using web_search with backend=fusion (multiple search backends), then open the api-docs.deepseek.com link with web_fetch to read the content, then summarize in Chinese. You must call both tools." --max-turns 8
+call npx tsx src/cli.ts --task "Search web for DeepSeek Search API docs using web_search with backend=fusion (multiple search backends), then open the api-docs.deepseek.com link with web_fetch to read the content, then summarize in Chinese. You must call both tools." --max-turns 12
 if errorlevel 1 goto fail
 
 echo.
