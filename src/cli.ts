@@ -71,7 +71,8 @@ function parseArgs(argv: string[]): CliOptions {
 async function main(): Promise<void> {
   loadEnv();
   const options = parseArgs(process.argv.slice(2));
-  const providerName = process.env.DEEPSEEK_API_KEY ? "deepseek:deepseek-chat" : "未配置 API Key";
+  const modelName = process.env.DEEPSEEK_MODEL ?? "deepseek-flash";
+  const providerName = process.env.DEEPSEEK_API_KEY ? `deepseek:${modelName}` : "未配置 API Key";
   const backends = process.env.SEARCH_BACKEND ?? "fusion";
   ui.banner({
     version: "0.1",
