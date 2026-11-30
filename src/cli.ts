@@ -1,15 +1,16 @@
 /**
- * cli.ts —— 命令行入口。
+ * cli.ts —— kun 命令行入口。
  *
- *   npm run crawl -- --task "抓取 https://example.com 并总结这个页面的内容"
- *   npm run demo                      # 交互模式，边输入边跑
+ *   kun "抓取 https://example.com 并总结"   # 直接跑一个目标
+ *   kun                                   # 交互模式，exit 退出
  *
- * 只做参数解析与输出美化，所有能力都在 core 里。
+ * 只做参数解析与输出调度，视觉走 ./cli/ui，能力都在 core 里。
  */
 import { loadEnv } from "./core/env";
 import { createAgent } from "./core/agent";
 import { summarizeToolHistory } from "./core/session/tool-history";
 import { createInterface } from "node:readline/promises";
+import * as ui from "./cli/ui";
 
 interface CliOptions {
   task?: string;
@@ -53,13 +54,12 @@ function parseArgs(argv: string[]): CliOptions {
         break;
       case "-h":
       case "--help":
-        printHelp();
+        ui.help();
         process.exit(0);
         break;
     }
   }
 
-  // 目标为空或以 -- 开头，多半是命令里重复传了 --task，空转几轮会把 API 额度白白烧掉
   if (options.task !== undefined && (options.task.trim() === "" || options.task.startsWith("--"))) {
     console.error(`非法目标："${options.task}"。请检查命令是否重复传了 --task。`);
     process.exit(2);
@@ -68,40 +68,24 @@ function parseArgs(argv: string[]): CliOptions {
   return options;
 }
 
-function printHelp(): void {
-  console.log(`kun v0.1 — 基于 dsh core 的命令行 agent
-
-用法:
-  kun "<目标>"              # 直接跑一个目标（交互模式下也可连续对话）
-  kun --task "<目标>"        # 同上，显式写法
-  kun                        # 进入交互聊天，输入 exit 退出
-
-示例:
-  kun "抓取 https://example.com 并总结页面内容"
-  kun --task "搜索 DeepSeek 文档并用 web_fetch 读原文"`);
-}
-
-function banner(options: CliOptions, model: string): void {
-  const line = "─".repeat(60);
-  console.log(`┌${line}`);
-  console.log(`│ kun · dsh core 最小实现`);
-  console.log(`│ provider : ${model}`);
-  console.log(`│ workspace: ${options.workspace}`);
-  console.log(`│ maxTurns : ${options.maxTurns}`);
-  console.log(`└${line}`);
-}
-
 async function main(): Promise<void> {
   loadEnv();
   const options = parseArgs(process.argv.slice(2));
   const providerName = process.env.DEEPSEEK_API_KEY ? "deepseek:deepseek-chat" : "未配置 API Key";
-  banner(options, providerName);
+  const backends = process.env.SEARCH_BACKEND ?? "fusion";
+  ui.banner({
+    version: "0.1",
+    model: providerName,
+    workspace: options.workspace,
+    maxTurns: options.maxTurns,
+    backends,
+  });
 
   const agent = createAgent({
     workspace: options.workspace,
     sessionId: options.sessionId,
     maxTurns: options.maxTurns,
-    log: (line) => console.log(line),
+    log: (line) => ui.agentLog(line),
   });
 
   const goals: string[] = [];
@@ -115,7 +99,7 @@ async function main(): Promise<void> {
       if (closed) break;
       let input: string;
       try {
-        input = (await rl.question("\n目标> ")).trim();
+        input = (await rl.question(`\n${ui.prompt()}`)).trim();
       } catch (error) {
         if ((error as Error).name === "AbortError") break;
         throw error;
@@ -135,25 +119,24 @@ async function main(): Promise<void> {
 }
 
 async function runOnce(agent: ReturnType<typeof createAgent>, goal: string): Promise<void> {
-  console.log(`\n[goal] ${goal}\n`);
+  ui.section("目标");
+  ui.goal(goal);
   const started = Date.now();
   const result = await agent.run(goal);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 
-  console.log(`\n${"─".repeat(60)}`);
-  console.log(`[result] ${result.reason} · ${result.turns} 轮 · ${result.toolCalls} 次工具调用 · ${elapsed}s`);
-  console.log(`[final ] ${result.text || "(模型未给出文字结论)"}`);
+  ui.result({
+    reason: result.reason,
+    turns: result.turns,
+    toolCalls: result.toolCalls,
+    elapsed,
+    text: result.text,
+  });
 
   const history = summarizeToolHistory(agent.session.all);
-  if (history.length > 0) {
-    console.log(`\n[tools ]`);
-    for (const entry of history) {
-      console.log(
-        `  ${entry.name.padEnd(12)} calls=${entry.calls} ok=${entry.ok} failed=${entry.failed} bytes=${entry.bytes}`,
-      );
-    }
-  }
-  console.log(`[session] ${agent.session.size} 条事件 → ${agent.session.file}`);
+  ui.toolTable(history);
+  ui.sessionLine(agent.session.size, agent.session.file);
+  console.log("");
 }
 
 main().catch((error) => {
