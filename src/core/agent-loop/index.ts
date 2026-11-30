@@ -33,12 +33,23 @@ export interface RunResult {
   reason: "completed" | "max-turns" | "error";
   /** 本次运行真正落盘的文件。CLI 用它兜底输出可点击链接，不依赖模型自己在回答里写。 */
   files: WrittenFile[];
+  /** 用户明确要链接、但回答里一个地址都没有时的兜底搜索入口。 */
+  links: SuggestedLink[];
 }
 
 export interface WrittenFile {
   path: string;
   url: string;
 }
+
+export interface SuggestedLink {
+  label: string;
+  url: string;
+}
+
+/** 检索类工具的调用预算：超过就用"该收尾了"顶替执行，避免原地换词烧光轮数。 */
+const SEARCH_TOOLS = new Set(["web_search", "image_search", "web_fetch", "fetch_page"]);
+const SEARCH_CALL_BUDGET = 6;
 
 export class AgentLoop {
   private readonly provider: LlmProvider;
@@ -80,10 +91,14 @@ export class AgentLoop {
     let toolCalls = 0;
     let lastText = "";
     const files: WrittenFile[] = [];
-    // 用户明确要「生成文件/能直接打开的链接」时，模型常常只回一段文字就收工。
-    // 这里记下意图，若它真没落盘就补一轮，避免"说了保存却没有文件、也点不开"。
-    const wantsFile = wantsFileOutput(goal);
+    // 统一的「交付物」契约：用户说的是"给我个链接 / 文件 / 图"，而模型很容易把它理解成
+    // "讲清楚这件事"，于是只回一段说明。这里先识别要交付什么，每个收尾点再校验一次，
+    // 缺了就补一轮；补不上再机械兜底（文件补 file://、链接补平台搜索入口）。
+    const wanted = detectDeliverables(goal);
     let nudged = false;
+    const counts = new Map<string, number>();
+    const withLinks = (text: string): SuggestedLink[] =>
+      wanted.includes("link") && !hasUrl(text) ? buildSearchLinks(goal) : [];
 
     try {
       for (let turn = 1; turn <= this.maxTurns; turn += 1) {
@@ -112,22 +127,35 @@ export class AgentLoop {
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
-          if (wantsFile && files.length === 0 && !nudged) {
+          const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
+          if (missing.length > 0 && !nudged) {
             nudged = true;
-            this.session.append({
-              type: "user.message",
-              text: "（系统提示）用户要求生成文件，但你还没有调用 write_file。现在必须调用 write_file 把内容写入文件；写完后在回答里先用两三句话说明文件里写了什么，再单独一行给出工具返回的 file:// 链接。不要说「已保存」却不给文件。",
-            });
-            this.log("[loop] 该任务要求产出文件，补一轮强制落盘");
+            this.session.append({ type: "user.message", text: deliverableHint(missing) });
+            this.log(`[loop] 交付物缺失（${missing.join("/")}），补一轮`);
             turn -= 1; // 这一轮不算数，把机会还给模型
             continue;
           }
           this.session.append({ type: "turn.end", reason: "completed", turns });
-          return { text: reply.text, turns, toolCalls, reason: "completed", files };
+          return { text: reply.text, turns, toolCalls, reason: "completed", files, links: withLinks(reply.text) };
         }
 
         for (const call of reply.toolCalls) {
+          // 检索类工具有调用预算：模型很容易为同一个问题反复换词，把轮数全烧光还产不出结论。
+          // 超预算后不再执行，直接把"该收尾了"作为工具结果回灌，逼它用已有信息作答。
+          const used = counts.get(call.name) ?? 0;
+          if (SEARCH_TOOLS.has(call.name) && used >= SEARCH_CALL_BUDGET) {
+            this.session.append({
+              type: "tool.result",
+              callId: call.id,
+              name: call.name,
+              ok: false,
+              content: `[预算] ${call.name} 已调用 ${used} 次，再搜也不会有新结果。请立刻用已有信息回答，把拿到的链接一行一个列出来。`,
+            });
+            this.log(`[tool] ${call.name} 超出调用预算，已拦截`);
+            continue;
+          }
           await this.executeTool(call, files);
+          counts.set(call.name, used + 1);
           toolCalls += 1;
         }
       }
@@ -163,11 +191,11 @@ export class AgentLoop {
         }
       }
 
-      return { text: lastText, turns, toolCalls, reason: "max-turns", files };
+      return { text: lastText, turns, toolCalls, reason: "max-turns", files, links: withLinks(lastText) };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.session.append({ type: "turn.end", reason: "error", turns, detail });
-      return { text: lastText, turns, toolCalls, reason: "error", files };
+      return { text: lastText, turns, toolCalls, reason: "error", files, links: withLinks(lastText) };
     }
   }
 
@@ -239,13 +267,78 @@ function clip(text: string, max: number): string {
 }
 
 /**
- * 目标里是否明确要求产出文件。
- * 命中时若模型只回了文字没落盘，run() 会补一轮强制写文件，避免"说已保存却没有文件"。
+ * 用户这次到底要"交付"什么。
+ * 只在这一层做一次判断，后续的补轮、兜底都复用，不针对具体场景写特例。
  */
-function wantsFileOutput(goal: string): boolean {
-  return /(保存|写入|存成|存为|导出|落盘|整理成(?:一份)?(?:文件|文档|笔记|报告|清单)|生成(?:一份)?(?:文件|文档|笔记|报告)|(?:能|可以)直接(?:打开|点开)的?(?:链接|文件|网址)|save\s+(?:it\s+)?(?:to|as)|write\s+(?:it\s+)?to)/i.test(
-    goal,
-  );
+export type Deliverable = "file" | "image" | "link";
+
+export function detectDeliverables(goal: string): Deliverable[] {
+  const wanted: Deliverable[] = [];
+  if (
+    /(保存|写入|存成|存为|导出|落盘|整理成(?:一份)?(?:文件|文档|笔记|报告|清单)|生成(?:一份)?(?:文件|文档|笔记|报告)|(?:能|可以)直接(?:打开|点开)的?文件|save\s+(?:it\s+)?(?:to|as)|write\s+(?:it\s+)?to)/i.test(
+      goal,
+    )
+  ) {
+    wanted.push("file");
+  }
+  if (/(图片链接|图链|表情包|gif|动图|壁纸|原图|头像)/i.test(goal)) {
+    wanted.push("image");
+  }
+  if (/(链接|地址|网址|原视频|原片|原版|出处|哪儿看|在哪看|哪里看|怎么找|入口|\blink\b|\burl\b)/i.test(goal)) {
+    wanted.push("link");
+  }
+  return wanted;
+}
+
+/** 这项交付物在最终回答里是否已经兑现。 */
+export function delivered(kind: Deliverable, text: string, files: WrittenFile[]): boolean {
+  if (kind === "file") return files.length > 0;
+  if (kind === "image") return /https?:\/\/[^\s)"]+\.(?:gif|png|jpe?g|webp)/i.test(text);
+  return hasUrl(text);
+}
+
+function hasUrl(text: string): boolean {
+  return /https?:\/\/[^\s)"]+/i.test(text);
+}
+
+/** 把缺的交付物翻译成一句可执行指令，补轮时塞给模型。 */
+function deliverableHint(missing: Deliverable[]): string {
+  const todo: string[] = [];
+  if (missing.includes("file")) {
+    todo.push("调用 write_file 把内容写成文件，再用返回的 file:// 链接回复，不要只说「已保存」");
+  }
+  if (missing.includes("image")) {
+    todo.push("调用 image_search 拿到图片直链，一行一个原样列出，不要改写成文字描述");
+  }
+  if (missing.includes("link")) {
+    todo.push(
+      "给出能点开的地址：有直链就给直链；没有就给该平台搜索页（如 https://search.bilibili.com/all?keyword=关键词）",
+    );
+  }
+  return `（系统提示）用户要的是可以直接用的交付物，你现在只给了说明，还缺：${todo.join("；")}。这一轮补齐，不要再用文字代替。`;
+}
+
+/** 从目标里剥掉指令词，留下能直接拿去搜的关键词。 */
+export function extractKeywords(goal: string): string {
+  const cleaned = goal
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/(请|麻烦|帮我|帮忙|给我|替我|我要|想要|能不能|搜一下|搜索|找一下|找找|查一下|查询|发我|发个|提供|输出|告诉我)/g, " ")
+    .replace(/(原版|原视频|原片|原始视频|视频|链接|地址|网址|出处|来源|入口|哪里|哪儿|在哪|怎么找|怎么|如何)/g, " ")
+    .replace(/[，,。.、；;：:！!？?（）()「」“”"']/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (cleaned || goal).slice(0, 60);
+}
+
+/** 拿不到直链时的可点入口：搜索页一定能打开，用户一步就能找到目标。 */
+export function buildSearchLinks(goal: string): SuggestedLink[] {
+  const q = encodeURIComponent(extractKeywords(goal));
+  return [
+    { label: "B 站搜索", url: `https://search.bilibili.com/all?keyword=${q}` },
+    { label: "抖音搜索", url: `https://www.douyin.com/search/${q}` },
+    { label: "微博搜索", url: `https://s.weibo.com/weibo?q=${q}` },
+    { label: "全网搜索", url: `https://www.bing.com/search?q=${q}` },
+  ];
 }
 
 /** 工具参数摘要：长内容写文件只显示路径+字数，避免整段正文刷屏终端。 */

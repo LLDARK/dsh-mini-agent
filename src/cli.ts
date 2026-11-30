@@ -132,6 +132,7 @@ async function runOnce(agent: ReturnType<typeof createAgent>, goal: string): Pro
     elapsed,
     text: result.text,
     files: result.files,
+    links: result.links,
   });
 
   console.log("");

@@ -95,6 +95,39 @@ test("上下文超预算时按组丢弃，不会留下孤立 tool 消息", () =>
   assert.notEqual(firstNonSystem?.role, "tool");
 });
 
+test("预算被工具结果撑爆时，用户的目标仍然留在上下文里", () => {
+  const session = tempSession();
+  session.append({ type: "user.message", text: "给我张三丰量子瑜伽的原视频链接" });
+  for (let i = 0; i < 3; i += 1) {
+    session.append({
+      type: "assistant.message",
+      text: "",
+      toolCalls: [{ id: `c${i}`, name: "web_search", arguments: "{}" }],
+    });
+    session.append({
+      type: "tool.result",
+      callId: `c${i}`,
+      name: "web_search",
+      ok: true,
+      content: "搜索结果".repeat(3000),
+    });
+  }
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 500,
+    keepRecentMessages: 2,
+    foldToolResultChars: 400,
+  });
+
+  assert.ok(prepared.droppedMessages > 0, "这个用例应该真的触发丢弃");
+  const userTexts = prepared.messages.filter((m) => m.role === "user").map((m) => m.content);
+  assert.ok(
+    userTexts.includes("给我张三丰量子瑜伽的原视频链接"),
+    `目标被压缩丢掉了：${JSON.stringify(userTexts)}`,
+  );
+});
+
 test("scope 拦住 ../ 逃逸，放行工作区内路径", () => {
   const scope = createScope(process.cwd());
   const inside = scope.resolve("out/result.md");
