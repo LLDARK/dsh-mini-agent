@@ -11,6 +11,7 @@ import { prepareContext, type PrepareOptions } from "../session/preparation";
 import { buildRepairDrafts } from "../session/repair";
 import { LoopGuard } from "../session/tool-history";
 import { Session } from "../session";
+import { envInt } from "../env";
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
 
@@ -22,6 +23,8 @@ export interface AgentLoopOptions {
   maxTurns?: number;
   maxInputTokens?: number;
   keepRecentMessages?: number;
+  /** 检索类工具的总调用次数上限，超出后不再执行，改为回灌「该收尾了」 */
+  searchBudget?: number;
   log?: (line: string) => void;
   sessionDir?: string;
 }
@@ -47,9 +50,23 @@ export interface SuggestedLink {
   url: string;
 }
 
-/** 检索类工具的调用预算：超过就用"该收尾了"顶替执行，避免原地换词烧光轮数。 */
+/** 检索类工具：命中调用预算后不再执行，避免为了一个目标换词换到轮数耗尽。 */
 const SEARCH_TOOLS = new Set(["web_search", "image_search", "web_fetch", "fetch_page"]);
-const SEARCH_CALL_BUDGET = 6;
+
+/**
+ * 默认预算。都刻意给得宽：V4.1-Flash 有 1M 上下文，真正卡住体验的是"预算太小导致
+ * 查一半就被迫收尾"，而不是请求太贵。需要收紧时用 KUN_MAX_TURNS /
+ * KUN_MAX_INPUT_TOKENS / KUN_SEARCH_BUDGET 覆盖，不必改代码。
+ */
+const DEFAULTS = {
+  maxTurns: 40,
+  maxInputTokens: 200_000,
+  keepRecentMessages: 30,
+  foldToolResultChars: 3_000,
+  searchBudget: 20,
+  /** 同参数重复调用超过这个次数才拦截：允许「重试一次」，第 3 次才算原地打转 */
+  repeatThreshold: 3,
+};
 
 export class AgentLoop {
   private readonly provider: LlmProvider;
@@ -60,19 +77,21 @@ export class AgentLoop {
   private readonly contextOptions: Omit<PrepareOptions, "systemPrompt">;
   private readonly log: (line: string) => void;
   private readonly guard: LoopGuard;
+  private readonly searchBudget: number;
 
   constructor(options: AgentLoopOptions) {
     this.provider = options.provider;
     this.registry = options.registry;
     this.session = options.session;
     this.workspace = options.workspace;
-    this.maxTurns = options.maxTurns ?? 6;
+    this.maxTurns = options.maxTurns ?? envInt("KUN_MAX_TURNS", DEFAULTS.maxTurns);
     this.log = options.log ?? (() => {});
-    this.guard = new LoopGuard(2);
+    this.guard = new LoopGuard(DEFAULTS.repeatThreshold);
+    this.searchBudget = options.searchBudget ?? envInt("KUN_SEARCH_BUDGET", DEFAULTS.searchBudget);
     this.contextOptions = {
-      maxInputTokens: options.maxInputTokens ?? 12_000,
-      keepRecentMessages: options.keepRecentMessages ?? 12,
-      foldToolResultChars: 800,
+      maxInputTokens: options.maxInputTokens ?? envInt("KUN_MAX_INPUT_TOKENS", DEFAULTS.maxInputTokens),
+      keepRecentMessages: options.keepRecentMessages ?? envInt("KUN_KEEP_RECENT", DEFAULTS.keepRecentMessages),
+      foldToolResultChars: envInt("KUN_FOLD_CHARS", DEFAULTS.foldToolResultChars),
     };
   }
 
@@ -86,6 +105,9 @@ export class AgentLoop {
       });
     }
     this.session.append({ type: "user.message", text: goal });
+    // 死循环判定只对「本次目标」有效。交互模式下 agent 实例被复用，
+    // 不清空的话上一轮的调用签名会残留，新问题第一次同样调用就被当成重复拦掉。
+    this.guard.reset();
 
     let turns = 0;
     let toolCalls = 0;
@@ -143,13 +165,13 @@ export class AgentLoop {
           // 检索类工具有调用预算：模型很容易为同一个问题反复换词，把轮数全烧光还产不出结论。
           // 超预算后不再执行，直接把"该收尾了"作为工具结果回灌，逼它用已有信息作答。
           const used = counts.get(call.name) ?? 0;
-          if (SEARCH_TOOLS.has(call.name) && used >= SEARCH_CALL_BUDGET) {
+          if (SEARCH_TOOLS.has(call.name) && used >= this.searchBudget) {
             this.session.append({
               type: "tool.result",
               callId: call.id,
               name: call.name,
               ok: false,
-              content: `[预算] ${call.name} 已调用 ${used} 次，再搜也不会有新结果。请立刻用已有信息回答，把拿到的链接一行一个列出来。`,
+              content: `[预算] ${call.name} 已调用 ${used} 次，达到本次任务的检索上限。请用已有信息给出完整回答；如果确实还缺关键信息，明确指出缺什么。`,
             });
             this.log(`[tool] ${call.name} 超出调用预算，已拦截`);
             continue;
