@@ -54,17 +54,20 @@ export class DeepSeekProvider implements LlmProvider {
   }
 
   async chat(req: LlmRequest, signal?: AbortSignal): Promise<LlmReply> {
-    const body = {
+    const body: Record<string, unknown> = {
       model: this.model,
       messages: req.messages.map(toWireMessage),
       temperature: this.temperature,
-      tools: req.tools.map((tool) => ({
-        type: "function" as const,
-        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-      })),
-      tool_choice: req.toolChoice ?? "auto",
       stream: false,
     };
+    // 不传 tools 时模型只能出文本——收尾阶段用它逼模型把结论说完
+    if (req.tools.length > 0) {
+      body.tools = req.tools.map((tool) => ({
+        type: "function" as const,
+        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+      }));
+      body.tool_choice = req.toolChoice ?? "auto";
+    }
 
     const payload = await this.post("/chat/completions", body, signal);
     const choice = payload.choices?.[0];

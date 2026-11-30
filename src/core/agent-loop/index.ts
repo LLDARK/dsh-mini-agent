@@ -134,6 +134,35 @@ export class AgentLoop {
 
       this.session.append({ type: "turn.end", reason: "max-turns", turns });
       this.log(`[loop] 达到最大轮数 ${this.maxTurns}，停止`);
+
+      // 轮数全花在调工具上时，模型可能一个字都没留下。补一次「不许用工具」的收尾，
+      // 免得用户只看到空白或"模型未给出文字结论"。
+      const lastAssistant = this.session.filter("assistant.message").at(-1);
+      if (!String(lastAssistant?.text ?? "").trim()) {
+        try {
+          this.log("[loop] 补一轮收尾");
+          const prepared = this.prepare();
+          const final = await this.provider.chat({
+            messages: [
+              ...prepared.messages,
+              {
+                role: "user",
+                content:
+                  "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把有用的信息讲清楚；凡是已经拿到的链接，一行一个原样列出。",
+              },
+            ],
+            tools: [],
+          });
+          if (final.reasoning) this.log(`[reasoning] ${final.reasoning}`);
+          if (final.text.trim()) {
+            lastText = final.text;
+            this.session.append({ type: "assistant.message", text: final.text, toolCalls: [] });
+          }
+        } catch (error) {
+          this.log(`[loop] 收尾失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+
       return { text: lastText, turns, toolCalls, reason: "max-turns", files };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
