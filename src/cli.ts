@@ -19,7 +19,7 @@ interface CliOptions {
 }
 
 function parseArgs(argv: string[]): CliOptions {
-  const options: CliOptions = { workspace: process.cwd(), maxTurns: 6 };
+  const options: CliOptions = { workspace: process.cwd(), maxTurns: 12 };
 
   // 这些选项后面跟一个值，值不能被当成任务目标
   const VALUE_OPTIONS = new Set(["--task", "--workspace", "--session", "--max-turns"]);
