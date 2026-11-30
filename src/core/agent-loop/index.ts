@@ -159,7 +159,7 @@ export class AgentLoop {
       return;
     }
 
-    this.log(`[tool] → ${call.name} ${clip(call.arguments, 140)}`);
+    this.log(`[tool] → ${call.name} ${summarizeArgs(call.name, call.arguments)}`);
     const result = await this.registry.execute(call.name, call.arguments, {
       workspace: this.workspace,
       sessionId: this.session.id,
@@ -179,4 +179,26 @@ export class AgentLoop {
 function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+/** 工具参数摘要：长内容写文件只显示路径+字数，避免整段正文刷屏终端。 */
+function summarizeArgs(name: string, raw: string): string {
+  let args: Record<string, unknown>;
+  try {
+    args = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return clip(raw, 80);
+  }
+  if (name === "write_file") {
+    const path = String(args.path ?? "");
+    const content = String(args.content ?? "");
+    return `${path}（${content.length} 字）`;
+  }
+  if (name === "web_fetch") {
+    return String(args.url ?? "");
+  }
+  if (name === "web_search") {
+    return `query="${String(args.query ?? "")}" count=${String(args.count ?? 5)}`;
+  }
+  return clip(raw, 80);
 }
