@@ -71,7 +71,7 @@ npm run demo                               # 交互式命令行聊天
 演示时也可以直接：
 
 ```bash
-npx tsx src/cli.ts --task "先用 web_search 搜索 X，再用 web_fetch 打开搜索结果的第一条链接，最后总结原文" --max-turns 6
+npx tsx src/cli.ts --task "先用 web_search 搜索 X，再用 web_fetch 打开搜索结果的第一条链接，最后总结原文" --max-turns 12
 ```
 
 ## 目录结构
