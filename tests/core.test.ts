@@ -11,6 +11,7 @@ import { prepareContext, estimateTokens } from "../src/core/session/preparation"
 import { forkSession } from "../src/core/session/forks";
 import { createScope, ScopeViolation } from "../src/core/scope";
 import { LoopGuard } from "../src/core/session/tool-history";
+import { splitInlineReasoning } from "../src/core/llm/client";
 
 const tempSession = (): Session => {
   const dir = mkdtempSync(join(tmpdir(), "harness-session-"));
@@ -126,6 +127,44 @@ test("预算被工具结果撑爆时，用户的目标仍然留在上下文里",
     userTexts.includes("给我张三丰量子瑜伽的原视频链接"),
     `目标被压缩丢掉了：${JSON.stringify(userTexts)}`,
   );
+});
+
+test("多轮会话压缩时锚定本次提问，不能把上一个问题留下继续回答", () => {
+  const session = tempSession();
+  session.append({ type: "user.message", text: "上一个问题：给我张三丰量子瑜伽的原视频链接" });
+  session.append({ type: "assistant.message", text: "", toolCalls: [{ id: "c1", name: "web_search", arguments: "{}" }] });
+  session.append({ type: "tool.result", callId: "c1", name: "web_search", ok: true, content: "搜索结果".repeat(2000) });
+  session.append({ type: "assistant.message", text: "上一轮的回答：一堆链接", toolCalls: [] });
+  session.append({ type: "user.message", text: "现在这个问题：1+1 等于几" });
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 120,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+    anchorText: "现在这个问题：1+1 等于几",
+  });
+
+  const userTexts = prepared.messages.filter((m) => m.role === "user").map((m) => m.content);
+  assert.ok(userTexts.includes("现在这个问题：1+1 等于几"), `本次提问丢了：${JSON.stringify(userTexts)}`);
+  assert.ok(
+    !userTexts.includes("上一个问题：给我张三丰量子瑜伽的原视频链接"),
+    `旧问题被当成锚点保住了，模型会继续回答它：${JSON.stringify(userTexts)}`,
+  );
+});
+
+test("正文里混入的 <think> 思考要被剥掉，不能当成回答", () => {
+  const paired = splitInlineReasoning("<think>先算一下</think>\n1+1 等于 2。");
+  assert.equal(paired.text, "1+1 等于 2。");
+  assert.equal(paired.inlineThink, "先算一下");
+
+  // 真实翻车形态：只有孤立的 </think>，前面半截推理、后面才是回答
+  const dangling = splitInlineReasoning("我在想这是不是梗……\n1+1 等于 2。\n</think>1+1 等于 2。");
+  assert.equal(dangling.text, "1+1 等于 2。");
+  assert.ok(!dangling.text.includes("think"));
+
+  // 干净的正文不能被改动
+  assert.equal(splitInlineReasoning("直接回答：2。").text, "直接回答：2。");
 });
 
 test("scope 拦住 ../ 逃逸，放行工作区内路径", () => {
