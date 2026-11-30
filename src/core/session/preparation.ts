@@ -28,6 +28,8 @@ export interface PrepareOptions {
   keepRecentMessages: number;
   /** 折叠后单条工具结果保留的字符数 */
   foldToolResultChars: number;
+  /** 本次运行的当前问题。压缩时保它，而不是保会话里最早那条（那是上一个问题）。 */
+  anchorText?: string;
 }
 
 export interface PreparedContext {
@@ -85,10 +87,25 @@ export function prepareContext(
   const budget = options.maxInputTokens - estimateTokens(options.systemPrompt);
   let droppedMessages = 0;
 
-  // 锚点保护：第一条 user 消息就是用户的目标。一次搜索就能返回上万字符，
-  // 按预算丢弃时它往往第一个被丢，模型随即"忘了用户在问什么"，开始自顾自讲背景。
-  // 所以无论预算多紧，目标这一条永远保留。
-  const anchorIndex = groups.findIndex((group) => group.length === 1 && group[0]?.role === "user");
+  // 锚点保护：用户当前问的这条不能被丢。一次搜索就能返回上万字符，
+  // 按预算丢弃时它很容易被挤出去，模型随即"忘了用户在问什么"。
+  // 注意必须锚在「本次提问」上：交互模式下会话是累积的，若锚第一条，
+  // 保住的就是上一个问题，模型会一直回答上一轮的内容。
+  const anchorIndex = (() => {
+    if (options.anchorText !== undefined) {
+      for (let i = groups.length - 1; i >= 0; i -= 1) {
+        const group = groups[i]!;
+        if (group.length === 1 && group[0]?.role === "user" && group[0].content === options.anchorText) {
+          return i;
+        }
+      }
+    }
+    for (let i = groups.length - 1; i >= 0; i -= 1) {
+      const group = groups[i]!;
+      if (group.length === 1 && group[0]?.role === "user") return i;
+    }
+    return -1;
+  })();
   const anchor = anchorIndex >= 0 ? groups.splice(anchorIndex, 1)[0] : undefined;
 
   while (groups.length > 0 && countTokens([...(anchor ?? []), ...groups.flat()]) > budget) {
