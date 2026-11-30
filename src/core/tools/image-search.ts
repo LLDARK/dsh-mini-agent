@@ -129,6 +129,7 @@ export const imageSearchTool: Tool = {
 
       const content = [
         header,
+        "（给用户时只挑最匹配的 2~3 条，不要把这些结果全部列出来）",
         "",
         ...hits.map((hit, i) =>
           [
