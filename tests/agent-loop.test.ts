@@ -91,3 +91,60 @@ test("agent loop：模型一直调用工具时在 maxTurns 处停下", async () 
   assert.equal(result.reason, "max-turns");
   assert.equal(result.turns, 2);
 });
+
+test("agent loop：同参数允许重试一次，第三次才按重复拦截", async () => {
+  const workspace = makeWorkspace();
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const provider = new ScriptedProvider([
+    callTool("c1", "list_dir", { path: "." }),
+    callTool("c2", "list_dir", { path: "." }),
+    callTool("c3", "list_dir", { path: "." }),
+    say("够了，直接回答。"),
+  ]);
+
+  const loop = new AgentLoop({
+    provider,
+    registry: createDefaultRegistry(),
+    session,
+    workspace,
+    maxTurns: 6,
+  });
+
+  await loop.run("看看目录里有什么");
+
+  const listResults = session.filter("tool.result").filter((event) => event.name === "list_dir");
+  const executed = listResults.filter((event) => event.ok);
+  const blocked = listResults.filter((event) => !event.ok && /loop-guard/.test(event.content));
+  assert.equal(executed.length, 2, "前两次同参数调用应当真的执行，不能一上手就跳过");
+  assert.equal(blocked.length, 1, "第三次同参数调用才应被判定为原地打转");
+});
+
+test("agent loop：第二次提问不继承上一轮的重复判定", async () => {
+  const workspace = makeWorkspace();
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  // 两轮问的都是同一件事，工具参数也相同——交互模式下这很常见
+  const provider = new ScriptedProvider([
+    callTool("a1", "read_file", { path: "data.txt" }),
+    say("第一轮读完了。"),
+    callTool("b1", "read_file", { path: "data.txt" }),
+    say("第二轮又读了一遍。"),
+  ]);
+
+  const loop = new AgentLoop({
+    provider,
+    registry: createDefaultRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+  });
+
+  await loop.run("读取 data.txt");
+  await loop.run("再读一次 data.txt");
+
+  const reads = session.filter("tool.result").filter((event) => event.name === "read_file");
+  assert.equal(reads.length, 2, "两次提问各自的第一次调用都要真正执行");
+  assert.ok(
+    reads.every((event) => event.ok),
+    "上一轮的调用签名不能残留到新的一轮，否则新问题第一次调用就被当成重复",
+  );
+});

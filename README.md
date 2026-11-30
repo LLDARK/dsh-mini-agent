@@ -72,7 +72,7 @@ npm run demo                               # 交互式命令行聊天
 演示时也可以直接：
 
 ```bash
-npx tsx src/cli.ts --task "先用 web_search 搜索 X，再用 web_fetch 打开搜索结果的第一条链接，最后总结原文" --max-turns 12
+npx tsx src/cli.ts --task "先用 web_search 搜索 X，再用 web_fetch 打开搜索结果的第一条链接，最后总结原文" --max-turns 40
 ```
 
 ## 目录结构
@@ -90,7 +90,7 @@ src/
     agent-loop/              主循环（核心）
     agent/                   门面
   cli.ts                     命令行入口
-tests/                       11 个 node:test 单测
+tests/                       24 个 node:test 单测
 ```
 
 ## 设计取舍
@@ -99,7 +99,8 @@ tests/                       11 个 node:test 单测
 - **配对不可破**：`assistant.tool_calls` 与 `tool.tool_call_id` 必须成对，中断留下的悬空调用由 `repair.ts` 补占位。
 - **工具失败不掀桌**：`ToolRegistry.execute` 把异常收敛成 `ok:false` 的结果，模型能看到原因并改变策略。
 - **联网工具与模型解耦**：Search/Fetch 以普通 Tool 实现，agent loop 不感知具体 API；换 provider 或换搜索引擎只改对应文件。
-- **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断，轮数由 `maxTurns` 兜底。
+- **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断（允许重试一次，第三次才算打转），轮数由 `maxTurns` 兜底。
+- **预算宁宽勿窄**：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS` 覆盖，无需改代码。
 
 ## 安全
 

@@ -93,7 +93,7 @@ export function agentLog(line: string): void {
     return;
   }
   if ((m = line.match(/^\[tool\] (\S+) (重复调用|超出调用预算)，已拦截/))) {
-    const why = m[2] === "重复调用" ? "重复调用，已跳过" : "检索次数已够，跳过";
+    const why = m[2] === "重复调用" ? "重复调用，已跳过" : "达到检索上限，跳过";
     console.log(`  ${paint("提示", "yellow")}  ${paint(`${m[1] ?? ""} ${why}`, "yellow")}`);
     return;
   }

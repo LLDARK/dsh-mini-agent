@@ -6,7 +6,7 @@
  *
  * 只做参数解析与输出调度，视觉走 ./cli/ui，能力都在 core 里。
  */
-import { loadEnv } from "./core/env";
+import { envInt, loadEnv } from "./core/env";
 import { createAgent } from "./core/agent";
 import { createInterface } from "node:readline/promises";
 import * as ui from "./cli/ui";
@@ -19,7 +19,8 @@ interface CliOptions {
 }
 
 function parseArgs(argv: string[]): CliOptions {
-  const options: CliOptions = { workspace: process.cwd(), maxTurns: 12 };
+  // 轮数给足：复杂调研常常要「搜 → 读原文 → 补搜 → 再核对」，12 轮会在半路被截断。
+  const options: CliOptions = { workspace: process.cwd(), maxTurns: envInt("KUN_MAX_TURNS", 40) };
 
   // 这些选项后面跟一个值，值不能被当成任务目标
   const VALUE_OPTIONS = new Set(["--task", "--workspace", "--session", "--max-turns"]);

@@ -21,7 +21,7 @@ echo.
 echo ============================================================
 echo   [3/4] web_search (fusion: deepseek+bing+tavily) + web_fetch + write_file
 echo ============================================================
-call npx tsx src/cli.ts --task "Search web for DeepSeek Search API docs using web_search with backend=fusion (multiple search backends), then open the api-docs.deepseek.com link with web_fetch to read the content, then summarize in Chinese. You must call both tools." --max-turns 12
+call npx tsx src/cli.ts --task "Search web for DeepSeek Search API docs using web_search with backend=fusion (multiple search backends), then open the api-docs.deepseek.com link with web_fetch to read the content, then summarize in Chinese. You must call both tools." --max-turns 40
 if errorlevel 1 goto fail
 
 echo.
