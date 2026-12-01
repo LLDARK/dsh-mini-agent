@@ -65,8 +65,8 @@ export const fetchPageTool: Tool = {
     }
 
     const maxChars = Number(args.max_chars ?? 3000);
-    const timeout = AbortSignal.timeout(20_000);
-    const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+    // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 20 秒本地兜底。
+    const signal = ctx.signal ?? AbortSignal.timeout(20_000);
 
     const response = await fetch(url, {
       redirect: "follow",

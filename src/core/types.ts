@@ -50,6 +50,11 @@ export interface ToolContext {
 
 export interface Tool {
   readonly schema: ToolSchema;
+  /**
+   * 单次执行超时（毫秒），覆盖 ToolRegistry 的默认值。
+   * 不设则使用 KUN_TOOL_TIMEOUT_MS（默认 20 秒）。
+   */
+  readonly timeoutMs?: number;
   run(args: JsonObject, ctx: ToolContext): Promise<ToolResult>;
 }
 

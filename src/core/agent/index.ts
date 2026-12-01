@@ -23,7 +23,7 @@ export interface CreateAgentOptions {
 
 export interface Agent {
   readonly session: Session;
-  run(goal: string): Promise<RunResult>;
+  run(goal: string, signal?: AbortSignal): Promise<RunResult>;
 }
 
 export function createAgent(options: CreateAgentOptions = {}): Agent {
@@ -44,7 +44,7 @@ export function createAgent(options: CreateAgentOptions = {}): Agent {
     log: options.log,
   });
 
-  return { session, run: (goal: string) => loop.run(goal) };
+  return { session, run: (goal: string, signal?: AbortSignal) => loop.run(goal, signal) };
 }
 
 export function createProvider(kind: "deepseek" | "scripted", steps: ScriptStep[] = []): LlmProvider {

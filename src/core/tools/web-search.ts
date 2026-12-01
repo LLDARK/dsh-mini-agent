@@ -186,8 +186,8 @@ export const webSearchTool: Tool = {
     const count = Math.min(50, Math.max(1, Number(args.count ?? 5)));
     const requested = String(args.backend ?? process.env.SEARCH_BACKEND ?? "fusion").toLowerCase();
 
-    const timeout = AbortSignal.timeout(40_000);
-    const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+    // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 40 秒本地兜底。
+    const signal = ctx.signal ?? AbortSignal.timeout(40_000);
 
     try {
       let hits: SearchHit[];

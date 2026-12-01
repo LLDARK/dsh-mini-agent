@@ -1,8 +1,8 @@
 /**
- * cli.ts —— kun 命令行入口。
+ * cli.ts —— Geass 命令行入口。
  *
- *   kun "抓取 https://example.com 并总结"   # 直接跑一个目标
- *   kun                                   # 交互模式，exit 退出
+ *   Geass "抓取 https://example.com 并总结"   # 直接跑一个目标
+ *   Geass                                   # 交互模式，exit 退出
  *
  * 只做参数解析与输出调度，视觉走 ./cli/ui，能力都在 core 里。
  */
@@ -29,7 +29,7 @@ function parseArgs(argv: string[]): CliOptions {
     const next = argv[i + 1];
     const prev = argv[i - 1];
     if (arg === undefined) continue;
-    // kun "目标文字" —— 第一个既不是选项、也不是选项值的参数，直接当作任务目标
+    // Geass "目标文字" —— 第一个既不是选项、也不是选项值的参数，直接当作任务目标
     const isOptionValue = prev !== undefined && VALUE_OPTIONS.has(prev);
     if (!arg.startsWith("--") && !isOptionValue && options.task === undefined) {
       options.task = arg;
@@ -123,7 +123,23 @@ async function runOnce(agent: ReturnType<typeof createAgent>, goal: string): Pro
   ui.section("目标");
   ui.goal(goal);
   const started = Date.now();
-  const result = await agent.run(goal);
+
+  // 当前回合的取消信号：Ctrl+C 只取消正在跑的这一轮，不直接杀进程。
+  // 第一次 Ctrl+C 触发 abort；监听器是一次性的，若工具清理太慢，再按一次即按默认行为退出。
+  const controller = new AbortController();
+  const onSigint = (): void => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    ui.agentLog("[loop] 收到中断，正在取消当前回合");
+  };
+  process.once("SIGINT", onSigint);
+
+  let result: Awaited<ReturnType<typeof agent.run>>;
+  try {
+    result = await agent.run(goal, controller.signal);
+  } finally {
+    process.off("SIGINT", onSigint);
+  }
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 
   ui.result({

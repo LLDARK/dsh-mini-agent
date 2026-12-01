@@ -1,15 +1,16 @@
 /**
- * cli/ui.ts —— kun 的终端视觉层（可复用框架）。
+ * cli/ui.ts —— Geass 的终端视觉层（可复用框架）。
  *
  * 职责：只负责「给人看」的输出——品牌 banner、分区、状态色、工具表格、agent 日志格式化。
- * 不含任何业务逻辑；换皮肤只改这个文件。所有面向用户的标签均为中文，命令名 kun 保持英文。
+ * 不含任何业务逻辑；换皮肤只改这个文件。所有面向用户的标签均为中文，命令名 Geass 保持英文。
  */
+import { GEASS_ART, GEASS_ART_WIDTH } from "./geass-art";
 
-type Color = "reset" | "bold" | "dim" | "cyan" | "green" | "yellow" | "red" | "blue" | "magenta" | "gray" | "white";
+type Color = "reset" | "bold" | "dim" | "cyan" | "green" | "yellow" | "red" | "brightRed" | "blue" | "magenta" | "gray" | "white";
 
 const CODE: Record<Color, string> = {
   reset: "0", bold: "1", dim: "2", cyan: "36", green: "32", yellow: "33",
-  red: "31", blue: "34", magenta: "35", gray: "90", white: "97",
+  red: "31", brightRed: "91", blue: "34", magenta: "35", gray: "90", white: "97",
 };
 
 // 非 TTY（管道/重定向）或 NO_COLOR 时自动关闭颜色，避免日志里混入转义码
@@ -20,7 +21,24 @@ export function paint(text: string, color: Color): string {
 }
 
 const W = 62;
-const thick = (char = "━") => char.repeat(W);
+const ART_INDENT = " ".repeat(Math.max(0, Math.floor((W - GEASS_ART_WIDTH) / 2)));
+
+/** 中文字符按 2 列计算，保证终端里标签和描述真正对齐。 */
+const WIDE_CHAR = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/;
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const char of text) width += WIDE_CHAR.test(char) ? 2 : 1;
+  return width;
+}
+
+function padDisplay(text: string, width: number): string {
+  return `${text}${" ".repeat(Math.max(0, width - displayWidth(text)))}`;
+}
+
+function centerDisplay(text: string): string {
+  return `${" ".repeat(Math.max(0, Math.floor((W - displayWidth(text)) / 2)))}${text}`;
+}
 
 export interface BannerInfo {
   version: string;
@@ -32,42 +50,52 @@ export interface BannerInfo {
 
 export function banner(info: BannerInfo): void {
   console.log("");
-  console.log(paint(thick(), "cyan"));
-  console.log(
-    `  ${paint("◆", "magenta")}  ${paint("K U N", "bold")}  ${paint("/  dsh 核心智能体", "dim")}` +
-    `  ${paint(`v${info.version}`, "gray").padStart(8)}`,
-  );
-  console.log(paint(thick(), "cyan"));
+  // 真彩色半块像素直接还原参考图的红色 Geass 徽记；非 TTY 时跳过，避免日志里塞满转义码。
+  if (COLOR_ON) {
+    for (const line of GEASS_ART) console.log(`${ART_INDENT}${line}`);
+    console.log("");
+  }
+
+  console.log(paint(centerDisplay("G E A S S"), "bold"));
+  console.log(paint(centerDisplay(`dsh 核心智能体  ·  v${info.version}`), "dim"));
+  console.log(paint(centerDisplay("─".repeat(40)), "gray"));
+  console.log("");
+
   const row = (key: string, value: string) =>
-    console.log(`  ${paint(key.padEnd(11), "gray")}${paint(value, "white")}`);
+    console.log(`  ${paint(padDisplay(key, 10), "gray")}${paint(value, "white")}`);
   row("模型", info.model);
   row("工作区", info.workspace);
-  row("最大轮数", String(info.maxTurns));
-  row("搜索后端", info.backends);
-  console.log(paint(thick(), "cyan"));
+  row("运行", `${info.maxTurns} 轮  ·  ${info.backends}`);
+}
+
+function usageLine(command: string, description: string): void {
+  const visible = command.replace(/\u001b\[[0-9;]*m/g, "");
+  const gap = Math.max(2, 28 - displayWidth(visible));
+  console.log(`  ${command}${" ".repeat(gap)}${description}`);
 }
 
 export function help(): void {
-  console.log(paint("KUN", "bold") + paint(" — 基于 dsh core 的命令行智能体", "dim"));
+  console.log(paint("GEASS", "bold") + paint(" — 基于 dsh core 的命令行智能体", "dim"));
   console.log("");
-  console.log(paint("用法", "cyan"));
-  console.log(`  ${paint("kun", "green")} ${paint('"<目标>"', "white")}              直接跑一个目标`);
-  console.log(`  ${paint("kun", "green")} ${paint("--task", "yellow")} ${paint('"<目标>"', "white")}        显式写法`);
-  console.log(`  ${paint("kun", "green")}                          进入交互聊天（exit 退出）`);
-  console.log(`  ${paint("kun", "green")} ${paint("--help", "yellow")}                    显示帮助`);
+  console.log(paint("用法", "gray"));
+  usageLine(`${paint("Geass", "brightRed")} ${paint('"<目标>"', "white")}`, "直接跑一个目标");
+  usageLine(`${paint("Geass", "brightRed")} ${paint("--task", "gray")} ${paint('"<目标>"', "white")}`, "显式写法");
+  usageLine(paint("Geass", "brightRed"), "进入交互聊天（exit 退出）");
+  usageLine(`${paint("Geass", "brightRed")} ${paint("--help", "gray")}`, "显示帮助");
   console.log("");
-  console.log(paint("示例", "cyan"));
-  console.log(`  ${paint('kun "抓取 example.com 并总结页面"', "dim")}`);
-  console.log(`  ${paint('kun "搜索 DeepSeek 文档并用 web_fetch 读原文"', "dim")}`);
+  console.log(paint("示例", "gray"));
+  console.log(`  ${paint('Geass "抓取 example.com 并总结页面"', "dim")}`);
+  console.log(`  ${paint('Geass "搜索 DeepSeek 文档并用 web_fetch 读原文"', "dim")}`);
 }
 
 export function section(title: string): void {
   console.log("");
-  console.log(paint(`━━ ${title} ` + "━".repeat(Math.max(0, W - title.length - 5)), "cyan"));
+  const fill = Math.max(0, W - 2 - displayWidth(`◆ ${title} `));
+  console.log(`  ${paint("◆", "brightRed")} ${paint(title, "bold")} ${paint("─".repeat(fill), "gray")}`);
 }
 
 export function goal(text: string): void {
-  console.log(`  ${paint("❯", "magenta")}  ${paint(text, "white")}`);
+  console.log(`  ${paint("❯", "brightRed")}  ${paint(text, "white")}`);
 }
 
 /**
@@ -105,10 +133,10 @@ export function agentLog(line: string): void {
     // 想完全静音思考过程时（只看问答），设 KUN_HIDE_THOUGHT=1
     if (process.env.KUN_HIDE_THOUGHT === "1") return;
     const thought = line.slice("[reasoning] ".length);
-    console.log(`  ${paint("◈ 深度思考", "gray")}`);
+    console.log(`  ${paint("│", "red")} ${paint("思考", "gray")}`);
     for (const part of foldThought(thought)) {
       const folded = part.startsWith("…（另有");
-      console.log(`     ${paint(part, folded ? "gray" : "dim")}`);
+      console.log(`  ${paint("│", "red")} ${paint(part, folded ? "gray" : "dim")}`);
     }
     return;
   }
@@ -126,7 +154,7 @@ export function agentLog(line: string): void {
     return;
   }
   if ((m = line.match(/^\[tool\] →\s+(\S+)\s+(.*)$/))) {
-    console.log(`    ${paint("├─", "blue")} ${paint("调用", "blue")}  ${paint(m[1] ?? "", "cyan")} ${paint(m[2] ?? "", "dim")}`);
+    console.log(`    ${paint("→", "brightRed")} ${paint(m[1] ?? "", "white")} ${paint(m[2] ?? "", "dim")}`);
     return;
   }
   if ((m = line.match(/^\[tool\] ←\s+(\S+)\s+(.*)$/))) {
@@ -137,7 +165,7 @@ export function agentLog(line: string): void {
     const detail = ok
       ? `成功 · ${raw.slice(2).trim()}`
       : `失败 · ${raw.replace(/^failed\s*/, "")}`;
-    console.log(`    ${paint("└─", "blue")} ${mark} ${paint(m[1] ?? "", "cyan")} ${paint(detail, ok ? "green" : "red")}`);
+    console.log(`    ${mark} ${paint(m[1] ?? "", "white")} ${paint(detail, ok ? "green" : "red")}`);
     return;
   }
   if (line.startsWith("[loop] ")) {
@@ -183,7 +211,10 @@ export interface ResultInfo {
 export function result(info: ResultInfo): void {
   // C 端风格：只给一个轻量的"回答"标识 + 耗时，不展示轮数/工具调用等技术统计
   console.log("");
-  console.log(`  ${paint("✦ 回答", "cyan")}  ${paint(`· ${info.elapsed} 秒`, "gray")}`);
+  const time = `${info.elapsed} 秒`;
+  const gap = Math.max(2, W - displayWidth("  ✦ 回答") - displayWidth(time));
+  console.log(`  ${paint("✦", "brightRed")} ${paint("回答", "bold")}${" ".repeat(gap)}${paint(time, "gray")}`);
+  console.log(`  ${paint("─".repeat(36), "gray")}`);
   console.log("");
   const text = info.text || "（模型未给出文字结论）";
   for (const line of text.split("\n")) {
@@ -194,14 +225,14 @@ export function result(info: ResultInfo): void {
   const missing = (info.files ?? []).filter((f) => f.url && !text.includes(f.url));
   if (missing.length > 0) {
     console.log("");
-    console.log(`  ${paint("打开文件", "cyan")}  ${paint("（Ctrl+点击，或复制到浏览器）", "gray")}`);
+    console.log(`  ${paint("打开文件", "bold")}  ${paint("（Ctrl+点击，或复制到浏览器）", "gray")}`);
     for (const f of missing) console.log(`  ${f.url}`);
   }
 
   // 兜底：用户要链接却一个地址都没给时，补平台搜索入口
   if (info.links?.length) {
     console.log("");
-    console.log(`  ${paint("搜索入口", "cyan")}  ${paint("（没拿到直链，点开就能找到）", "gray")}`);
+    console.log(`  ${paint("搜索入口", "bold")}  ${paint("（没拿到直链，点开就能找到）", "gray")}`);
     for (const l of info.links) console.log(`  ${l.label}  ${l.url}`);
   }
 }
@@ -246,5 +277,5 @@ export function sessionLine(count: number, file: string): void {
 }
 
 export function prompt(): string {
-  return paint("kun", "green") + paint(" ❯ ", "cyan");
+  return paint("Geass", "brightRed") + paint(" ❯ ", "gray");
 }

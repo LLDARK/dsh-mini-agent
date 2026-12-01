@@ -93,8 +93,8 @@ export const imageSearchTool: Tool = {
     const kind = String(args.kind ?? "any").toLowerCase();
 
     // gif 模式：先用 filetype 限定，拿不到再退回普通图片搜索里筛 .gif
-    const timeout = AbortSignal.timeout(40_000);
-    const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+    // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 40 秒本地兜底。
+    const signal = ctx.signal ?? AbortSignal.timeout(40_000);
 
     try {
       let hits: ImageHit[] = [];

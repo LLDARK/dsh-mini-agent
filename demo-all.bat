@@ -12,7 +12,7 @@ if errorlevel 1 goto fail
 
 echo.
 echo ============================================================
-echo   [2/4] Unit tests - expect 11 passed / 0 failed
+echo   [2/4] Unit tests - expect 41 passed / 0 failed
 echo ============================================================
 call npm test
 if errorlevel 1 goto fail

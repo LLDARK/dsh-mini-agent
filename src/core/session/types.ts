@@ -21,7 +21,7 @@ export type AgentEvent = EventBase &
     | { type: "context.compacted"; dropped: number; note: string }
     | {
         type: "turn.end";
-        reason: "completed" | "max-turns" | "error";
+        reason: "completed" | "max-turns" | "error" | "cancelled";
         turns: number;
         detail?: string;
       }

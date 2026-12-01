@@ -33,7 +33,7 @@ export interface RunResult {
   text: string;
   turns: number;
   toolCalls: number;
-  reason: "completed" | "max-turns" | "error";
+  reason: "completed" | "max-turns" | "error" | "cancelled";
   /** 本次运行真正落盘的文件。CLI 用它兜底输出可点击链接，不依赖模型自己在回答里写。 */
   files: WrittenFile[];
   /** 用户明确要链接、但回答里一个地址都没有时的兜底搜索入口。 */
@@ -101,7 +101,7 @@ export class AgentLoop {
     };
   }
 
-  async run(goal: string): Promise<RunResult> {
+  async run(goal: string, signal?: AbortSignal): Promise<RunResult> {
     if (this.session.filter("session.start").length === 0) {
       this.session.append({
         type: "session.start",
@@ -131,8 +131,19 @@ export class AgentLoop {
     const withLinks = (text: string): SuggestedLink[] =>
       wanted.includes("link") && !hasUrl(text) ? buildSearchLinks(goal) : [];
 
+    // 取消时统一从这里收尾：补齐可能悬空的工具结果，落一条 cancelled 事件，再干净返回。
+    const cancelled = (): RunResult => {
+      this.closeCancelledCalls();
+      this.session.append({ type: "turn.end", reason: "cancelled", turns });
+      this.log("[loop] 当前回合已取消");
+      return { text: lastText, turns, toolCalls, reason: "cancelled", files, links: [] };
+    };
+
+    if (signal?.aborted) return cancelled();
+
     try {
       for (let turn = 1; turn <= this.maxTurns; turn += 1) {
+        if (signal?.aborted) return cancelled();
         turns = turn;
         this.repairIfNeeded();
 
@@ -141,10 +152,13 @@ export class AgentLoop {
           `[turn ${turn}] context ${prepared.messages.length} 条消息 / ~${prepared.estimatedTokens} tokens`,
         );
 
-        const reply = await this.provider.chat({
-          messages: prepared.messages,
-          tools: this.registry.schemas(),
-        });
+        const reply = await this.provider.chat(
+          {
+            messages: prepared.messages,
+            tools: this.registry.schemas(),
+          },
+          signal,
+        );
 
         this.session.append({
           type: "assistant.message",
@@ -171,6 +185,11 @@ export class AgentLoop {
         }
 
         for (const call of reply.toolCalls) {
+          // 用户已中断：后续调用不再执行，但必须逐条补结果，不能留下悬空 tool_call。
+          if (signal?.aborted) {
+            this.appendCancelledCall(call, "用户中断，尚未执行");
+            continue;
+          }
           // 检索类工具有调用预算：模型很容易为同一个问题反复换词，把轮数全烧光还产不出结论。
           // 超预算后不再执行，直接把"该收尾了"作为工具结果回灌，逼它用已有信息作答。
           const used = counts.get(call.name) ?? 0;
@@ -186,13 +205,16 @@ export class AgentLoop {
             this.log(`[tool] ${call.name} 超出调用预算，已拦截`);
             continue;
           }
-          const content = await this.executeTool(call, files);
+          const content = await this.executeTool(call, files, signal);
           counts.set(call.name, used + 1);
           toolCalls += 1;
           if (SEARCH_TOOLS.has(call.name)) {
             dryRetrievals = collectNewUrls(content, seenUrls) > 0 ? 0 : dryRetrievals + 1;
           }
         }
+
+        // 工具执行期间被中断：本轮的调用结果已经补齐，直接结束，不再进入下一轮模型请求。
+        if (signal?.aborted) return cancelled();
 
         // 连续两轮检索都没有新链接：公开渠道已挖到底，再怎么换源也是白跑。
         // 用一条 user 提示催它收尾，比继续放任它换关键词更快也更省额度。
@@ -206,7 +228,6 @@ export class AgentLoop {
         }
       }
 
-      this.session.append({ type: "turn.end", reason: "max-turns", turns });
       this.log(`[loop] 达到最大轮数 ${this.maxTurns}，停止`);
 
       // 轮数全花在调工具上时，模型可能一个字都没留下。补一次「不许用工具」的收尾，
@@ -216,29 +237,37 @@ export class AgentLoop {
         try {
           this.log("[loop] 补一轮收尾");
           const prepared = this.prepare(goal);
-          const final = await this.provider.chat({
-            messages: [
-              ...prepared.messages,
-              {
-                role: "user",
-                content:
-                  "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把结论讲清楚；链接只挑最相关的 2~3 条给出，不要全部罗列。",
-              },
-            ],
-            tools: [],
-          });
+          const final = await this.provider.chat(
+            {
+              messages: [
+                ...prepared.messages,
+                {
+                  role: "user",
+                  content:
+                    "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把结论讲清楚；链接只挑最相关的 2~3 条给出，不要全部罗列。",
+                },
+              ],
+              tools: [],
+            },
+            signal,
+          );
           if (final.reasoning) this.log(`[reasoning] ${final.reasoning}`);
           if (final.text.trim()) {
             lastText = final.text;
             this.session.append({ type: "assistant.message", text: final.text, toolCalls: [] });
           }
         } catch (error) {
+          if (signal?.aborted) return cancelled();
           this.log(`[loop] 收尾失败：${error instanceof Error ? error.message : String(error)}`);
         }
       }
 
+      // 收尾期间也可能被取消；只有真正跑完才落 max-turns，避免一个回合出现两个 turn.end。
+      if (signal?.aborted) return cancelled();
+      this.session.append({ type: "turn.end", reason: "max-turns", turns });
       return { text: lastText, turns, toolCalls, reason: "max-turns", files, links: withLinks(lastText) };
     } catch (error) {
+      if (signal?.aborted) return cancelled();
       const detail = error instanceof Error ? error.message : String(error);
       this.session.append({ type: "turn.end", reason: "error", turns, detail });
       return { text: lastText, turns, toolCalls, reason: "error", files, links: withLinks(lastText) };
@@ -276,7 +305,7 @@ export class AgentLoop {
     }
   }
 
-  private async executeTool(call: ToolCall, files: WrittenFile[]): Promise<string> {
+  private async executeTool(call: ToolCall, files: WrittenFile[], signal?: AbortSignal): Promise<string> {
     if (this.guard.observe(call)) {
       const content = `[loop-guard] 检测到重复调用：${call.name} 参数与上一轮完全相同，本次跳过。请换一种做法或直接给出结论。`;
       this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
@@ -288,6 +317,7 @@ export class AgentLoop {
     const result = await this.registry.execute(call.name, call.arguments, {
       workspace: this.workspace,
       sessionId: this.session.id,
+      signal,
     });
 
     // 写文件成功就把可直接点击的链接记下来，最后由 CLI 兜底展示
@@ -305,6 +335,23 @@ export class AgentLoop {
     });
     this.log(`[tool] ← ${call.name} ${result.ok ? "ok" : "failed"} ${result.content.length} 字符`);
     return result.content;
+  }
+
+  /** 中断后不再执行剩余调用，但必须补一条 tool.result，保证 callId 成对闭合。 */
+  private appendCancelledCall(call: ToolCall, detail: string): void {
+    const content = `[cancelled] 工具 ${call.name} 已取消：${detail}。不要依赖它的结果。`;
+    this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
+    this.log(`[tool] ${call.name} 已取消（${detail}）`);
+  }
+
+  /** 兜底：异常/中断路径上如果仍有悬空调用，补明确的取消结果而不是留到下一轮 repair。 */
+  private closeCancelledCalls(): void {
+    for (const draft of buildRepairDrafts(this.session.all)) {
+      this.session.append({
+        ...draft,
+        content: `[cancelled] 工具 ${draft.name} 在中断时未返回结果，已按取消处理。`,
+      });
+    }
   }
 }
 

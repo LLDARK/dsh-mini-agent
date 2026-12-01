@@ -19,7 +19,7 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
     .join("\n");
 
   return [
-    "你是一个运行在本地工作区的自动化 agent，负责把用户的目标拆成可执行的步骤并调用工具完成。",
+    "你是 Geass，一个运行在本地工作区的自动化 agent，负责把用户的目标拆成可执行的步骤并调用工具完成。",
     "",
     "## 可用工具",
     toolLines,

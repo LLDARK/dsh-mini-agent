@@ -1,19 +1,21 @@
-# kun — agent-harness core（DeepSeek Harness 最小形态）
+# Geass — agent-harness core（DeepSeek Harness 最小形态）
 
-对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天。命令行里这个 agent 叫 **kun**（英文名）。
+![Geass logo](assets/geass-logo.png)
 
-## 用 kun 启动
+对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天。命令行里这个 agent 叫 **Geass**（英文名）。
 
-配置好后，任意目录敲 `kun` 即可：
+## 用 Geass 启动
+
+配置好后，任意目录敲 `Geass` 即可：
 
 ```powershell
-kun                          # 进入交互聊天，输入 exit 退出
-kun "搜索 DeepSeek 文档并总结"   # 直接跑一个目标
-kun --task "..."             # 显式写法（等价）
-kun --help                   # 帮助
+Geass                          # 进入交互聊天，输入 exit 退出
+Geass "搜索 DeepSeek 文档并总结"   # 直接跑一个目标
+Geass --task "..."             # 显式写法（等价）
+Geass --help                   # 帮助
 ```
 
-`kun.cmd` 是启动器：设置 Node 路径、进入项目目录、调用 `tsx src/cli.ts`。把 PATH 里的 `kun.cmd` 指向它可以全局使用。
+`Geass.cmd` 是启动器：设置 Node 路径、进入项目目录、调用 `tsx src/cli.ts`。把 PATH 里的 `Geass.cmd` 指向它可以全局使用。环境变量前缀仍保留 `KUN_`（历史兼容），只影响配置名，不影响命令名；旧的 `kun` 命令保留为兼容别名。
 
 ## 已实现的能力
 
@@ -90,7 +92,8 @@ src/
     agent-loop/              主循环（核心）
     agent/                   门面
   cli.ts                     命令行入口
-tests/                       28 个 node:test 单测
+assets/                      Geass logo / 方形图标
+tests/                       41 个 node:test 单测
 ```
 
 ## 设计取舍
@@ -100,7 +103,7 @@ tests/                       28 个 node:test 单测
 - **工具失败不掀桌**：`ToolRegistry.execute` 把异常收敛成 `ok:false` 的结果，模型能看到原因并改变策略。
 - **联网工具与模型解耦**：Search/Fetch 以普通 Tool 实现，agent loop 不感知具体 API；换 provider 或换搜索引擎只改对应文件。
 - **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断（允许重试一次，第三次才算打转），轮数由 `maxTurns` 兜底。
-- **预算宁宽勿窄**：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS` 覆盖，无需改代码。
+- **预算宁宽勿窄**：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS`、`KUN_TOOL_TIMEOUT_MS` 覆盖，无需改代码。
 - **思考只给要点**：推理模型对简单问题也会写一长段自我检查，所以 `foldThought()` 只展示前 3 句 + 最后 1 句，其余折成一行提示；`KUN_HIDE_THOUGHT=1` 可完全关掉思考块。完整推理仍留在会话事件流里，可回查。
 
 ## 安全
