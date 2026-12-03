@@ -57,7 +57,7 @@ const SEARCH_TOOLS = new Set(["web_search", "image_search", "web_fetch", "fetch_
  * 单工具硬上限。图片搜索尤其要早停：搜不到就是搜不到，反复换词只是把几十秒拖成几分钟。
  * 网页搜索允许查得多一些，因为多源核对确实需要次数。
  */
-const TOOL_BUDGET_CAP: Record<string, number> = { image_search: 4 };
+const TOOL_BUDGET_CAP: Record<string, number> = { image_search: 8 };
 
 /**
  * 默认预算。都刻意给得宽：V4.1-Flash 有 1M 上下文，真正卡住体验的是"预算太小导致
@@ -129,7 +129,8 @@ export class AgentLoop {
     const seenUrls = new Set<string>();
     let dryRetrievals = 0;
     const withLinks = (text: string): SuggestedLink[] =>
-      wanted.includes("link") && !hasUrl(text) ? buildSearchLinks(goal) : [];
+      // 图片类请求只认真实图片直链；找不到时宁可如实说没找到，也不拿平台搜索页冒充交付物。
+      wanted.includes("link") && !wanted.includes("image") && !hasUrl(text) ? buildSearchLinks(goal) : [];
 
     // 取消时统一从这里收尾：补齐可能悬空的工具结果，落一条 cancelled 事件，再干净返回。
     const cancelled = (): RunResult => {
@@ -407,8 +408,34 @@ export function detectDeliverables(goal: string): Deliverable[] {
 /** 这项交付物在最终回答里是否已经兑现。 */
 export function delivered(kind: Deliverable, text: string, files: WrittenFile[]): boolean {
   if (kind === "file") return files.length > 0;
-  if (kind === "image") return /https?:\/\/[^\s)"]+\.(?:gif|png|jpe?g|webp)/i.test(text);
+  if (kind === "image") {
+    return (text.match(/https?:\/\/[^\s)"']+/g) ?? []).some(looksLikeImageUrl);
+  }
   return hasUrl(text);
+}
+
+/**
+ * 判断一个 URL 是否像图片直链。
+ * 除了 .jpg/.png/.gif 后缀，还要认百度/微博/知乎/公众号等常见图片 CDN 地址——
+ * 百度图片的 middleURL 就没有扩展名（img2.baidu.com/it/u=...&fm=253）。
+ */
+export function looksLikeImageUrl(raw: string): boolean {
+  const url = raw.replace(/[)\]）】。，,;；!！?？"'<>]+$/g, "");
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (/\.(?:gif|png|jpe?g|webp|bmp|avif)(?:[?#@!]|$)/i.test(url)) return true;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (/^img\d*\.baidu\.com$/i.test(host) && /\/it\/u=/.test(parsed.pathname)) return true;
+    if (host === "img.jiemian.com" || /^img\d*\.jiemian\.com$/i.test(host)) return true;
+    if (/(?:^|\.)(?:sinaimg\.cn|zhimg\.com|qpic\.cn|alicdn\.com|gtimg\.cn|byteimg\.com|douyinpic\.com|xhscdn\.com|toutiaoimg\.com|pstatp\.com)$/.test(host)) {
+      return true;
+    }
+    if (/[?&](?:format|fm|f)=(?:gif|png|jpe?g|webp)/i.test(parsed.search)) return true;
+  } catch {
+    // 非法 URL 直接当普通文本
+  }
+  return false;
 }
 
 function hasUrl(text: string): boolean {
@@ -422,12 +449,18 @@ function deliverableHint(missing: Deliverable[]): string {
     todo.push("调用 write_file 把内容写成文件，再用返回的 file:// 链接回复，不要只说「已保存」");
   }
   if (missing.includes("image")) {
-    todo.push("调用 image_search，然后只挑最匹配的 2~3 条直链给出，不要全列，也不要改写成文字描述");
+    todo.push(
+      "先用 image_search；如果结果不相关，用 web_search 找到最初发布/转载这张图的文章，再用 fetch_page 打开原文提取图片直链。最终只给真实图片直链；找不到就直说没找到，禁止用抖音/小红书/B站首页或搜索页代替",
+    );
   }
   if (missing.includes("link")) {
-    todo.push(
-      "给出能点开的地址：有直链就给最相关的 2~3 条；一条都没有才给该平台的搜索页（如 https://search.bilibili.com/all?keyword=关键词）",
-    );
+    if (missing.includes("image")) {
+      todo.push("图片链接必须是可直接打开的图片直链，不要另给平台搜索页");
+    } else {
+      todo.push(
+        "给出能点开的地址：有直链就给最相关的 2~3 条；一条都没有才给该平台的搜索页（如 https://search.bilibili.com/all?keyword=关键词）",
+      );
+    }
   }
   return `（系统提示）用户要的是可以直接用的交付物，你现在只给了说明，还缺：${todo.join("；")}。这一轮补齐，不要再用文字代替。`;
 }
