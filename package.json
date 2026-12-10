@@ -3,12 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Geass：DeepSeek Harness core 的最小实现（agent loop + 事件会话 + 工具调用）",
+  "description": "Geass：DeepSeek Harness core 的最小实现（agent loop + 事件会话 + 工具调用），带 Harness Bench 无头入口",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "demo": "tsx src/cli.ts",
-    "crawl": "tsx src/cli.ts"
+    "crawl": "tsx src/cli.ts",
+    "bench:dev": "tsx src/bench.ts",
+    "bench:build": "node scripts/build-bench.mjs",
+    "bench:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-launcher.ps1",
+    "bench:selftest": "node scripts/bench-selftest.mjs",
+    "bench": "node dist/bench.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

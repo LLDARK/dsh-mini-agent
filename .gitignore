@@ -7,3 +7,11 @@ node_modules/
 .DS_Store
 
 .workbuddy/
+
+# 跑分产物：打包结果、编译出的启动器、本地轨迹
+dist/
+dsh.exe
+bench_trace.jsonl
+launcher-node.txt
+dsh-launcher.log
+.attachments/

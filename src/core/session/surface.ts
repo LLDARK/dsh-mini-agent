@@ -19,9 +19,12 @@ export function projectEvents(events: readonly AgentEvent[]): Surface {
 
   for (const event of events) {
     switch (event.type) {
-      case "user.message":
-        messages.push({ role: "user", content: event.text });
+      case "user.message": {
+        const message: ChatMessage = { role: "user", content: event.text };
+        if (event.images?.length) message.imageUrls = [...event.images];
+        messages.push(message);
         break;
+      }
 
       case "assistant.message": {
         const message: ChatMessage = { role: "assistant", content: event.text };

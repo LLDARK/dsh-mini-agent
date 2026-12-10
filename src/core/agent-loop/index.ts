@@ -6,7 +6,7 @@
  *   → 有工具调用就逐个执行并回填结果 → 没有就结束。
  * 循环里不保存任何对话状态，所有状态都在 Session 的事件流里，所以随时可以中断重放。
  */
-import type { LlmProvider, ToolCall } from "../types";
+import type { LlmProvider, ToolCall, ToolSchema } from "../types";
 import { prepareContext, type PrepareOptions } from "../session/preparation";
 import { buildRepairDrafts } from "../session/repair";
 import { LoopGuard } from "../session/tool-history";
@@ -14,6 +14,18 @@ import { Session } from "../session";
 import { envInt } from "../env";
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
+
+/** 系统提示词的动态输入：工具清单、预算、已用检索次数都随轮次变化。 */
+export interface SystemPromptContext {
+  workspace: string;
+  tools: ToolSchema[];
+  maxTurns: number;
+  model: string;
+  searchesUsed: number;
+  deadlineAt?: number;
+}
+
+export type SystemPromptBuilder = (context: SystemPromptContext) => string;
 
 export interface AgentLoopOptions {
   provider: LlmProvider;
@@ -25,6 +37,17 @@ export interface AgentLoopOptions {
   keepRecentMessages?: number;
   /** 检索类工具的总调用次数上限，超出后不再执行，改为回灌「该收尾了」 */
   searchBudget?: number;
+  /**
+   * 墙钟截止时间（毫秒时间戳）。跑分单题有硬超时，到了这个点必须用已有信息作答，
+   * 否则进程被 Runner 杀掉，连结果块都来不及输出。
+   */
+  deadlineAt?: number;
+  /** 截止前预留多少毫秒用于「强制收尾」的那一次模型请求。 */
+  finalReserveMs?: number;
+  /** 自定义系统提示词；不传就用交互模式的 Geass 提示词。 */
+  systemPrompt?: SystemPromptBuilder;
+  /** 是否启用「交付物兜底」（文件/链接/图片）。跑分模式关掉，那边只考答案。 */
+  deliverables?: boolean;
   log?: (line: string) => void;
   sessionDir?: string;
 }
@@ -72,6 +95,8 @@ const DEFAULTS = {
   searchBudget: 20,
   /** 同参数重复调用超过这个次数才拦截：允许「重试一次」，第 3 次才算原地打转 */
   repeatThreshold: 3,
+  /** 截止前留给收尾请求的时间：一次完整调用通常 10~30 秒。 */
+  finalReserveMs: 25_000,
 };
 
 export class AgentLoop {
@@ -84,6 +109,12 @@ export class AgentLoop {
   private readonly log: (line: string) => void;
   private readonly guard: LoopGuard;
   private readonly searchBudget: number;
+  private readonly deadlineAt: number | undefined;
+  private readonly finalReserveMs: number;
+  private readonly buildPrompt: SystemPromptBuilder;
+  private readonly deliverables: boolean;
+  /** 本次运行已经用掉的检索次数，写进系统提示词里让模型自己配平。 */
+  private searchesUsed = 0;
 
   constructor(options: AgentLoopOptions) {
     this.provider = options.provider;
@@ -94,6 +125,18 @@ export class AgentLoop {
     this.log = options.log ?? (() => {});
     this.guard = new LoopGuard(DEFAULTS.repeatThreshold);
     this.searchBudget = options.searchBudget ?? envInt("KUN_SEARCH_BUDGET", DEFAULTS.searchBudget);
+    this.deadlineAt = options.deadlineAt;
+    this.finalReserveMs = options.finalReserveMs ?? DEFAULTS.finalReserveMs;
+    this.deliverables = options.deliverables !== false;
+    this.buildPrompt =
+      options.systemPrompt ??
+      ((context) =>
+        buildSystemPrompt({
+          workspace: context.workspace,
+          tools: context.tools,
+          maxTurns: context.maxTurns,
+          model: context.model,
+        }));
     this.contextOptions = {
       maxInputTokens: options.maxInputTokens ?? envInt("KUN_MAX_INPUT_TOKENS", DEFAULTS.maxInputTokens),
       keepRecentMessages: options.keepRecentMessages ?? envInt("KUN_KEEP_RECENT", DEFAULTS.keepRecentMessages),
@@ -101,7 +144,7 @@ export class AgentLoop {
     };
   }
 
-  async run(goal: string, signal?: AbortSignal): Promise<RunResult> {
+  async run(goal: string, signal?: AbortSignal, images?: string[]): Promise<RunResult> {
     if (this.session.filter("session.start").length === 0) {
       this.session.append({
         type: "session.start",
@@ -110,10 +153,15 @@ export class AgentLoop {
         workspace: this.workspace,
       });
     }
-    this.session.append({ type: "user.message", text: goal });
+    this.session.append({
+      type: "user.message",
+      text: goal,
+      ...(images && images.length > 0 ? { images } : {}),
+    });
     // 死循环判定只对「本次目标」有效。交互模式下 agent 实例被复用，
     // 不清空的话上一轮的调用签名会残留，新问题第一次同样调用就被当成重复拦掉。
     this.guard.reset();
+    this.searchesUsed = 0;
 
     let turns = 0;
     let toolCalls = 0;
@@ -122,7 +170,7 @@ export class AgentLoop {
     // 统一的「交付物」契约：用户说的是"给我个链接 / 文件 / 图"，而模型很容易把它理解成
     // "讲清楚这件事"，于是只回一段说明。这里先识别要交付什么，每个收尾点再校验一次，
     // 缺了就补一轮；补不上再机械兜底（文件补 file://、链接补平台搜索入口）。
-    const wanted = detectDeliverables(goal);
+    const wanted = this.deliverables ? detectDeliverables(goal) : [];
     let nudged = false;
     const counts = new Map<string, number>();
     // 检索饱和判定：连续几轮都拿不到新链接，说明再换源也没用
@@ -145,6 +193,17 @@ export class AgentLoop {
     try {
       for (let turn = 1; turn <= this.maxTurns; turn += 1) {
         if (signal?.aborted) return cancelled();
+
+        // 时间预算优先于轮数预算：宁可少查一轮，也不能让进程被 Runner 杀掉。
+        if (this.outOfTime()) {
+          this.log(`[loop] 时间预算已用尽（第 ${turn} 轮前），强制收尾`);
+          const forced = await this.finalTurn(goal, this.finalInstruction(), signal);
+          if (forced) lastText = forced;
+          if (signal?.aborted) return cancelled();
+          this.session.append({ type: "turn.end", reason: "completed", turns });
+          return { text: lastText, turns, toolCalls, reason: "completed", files, links: withLinks(lastText) };
+        }
+
         turns = turn;
         this.repairIfNeeded();
 
@@ -210,6 +269,7 @@ export class AgentLoop {
           counts.set(call.name, used + 1);
           toolCalls += 1;
           if (SEARCH_TOOLS.has(call.name)) {
+            this.searchesUsed += 1;
             dryRetrievals = collectNewUrls(content, seenUrls) > 0 ? 0 : dryRetrievals + 1;
           }
         }
@@ -235,32 +295,12 @@ export class AgentLoop {
       // 免得用户只看到空白或"模型未给出文字结论"。
       const lastAssistant = this.session.filter("assistant.message").at(-1);
       if (!String(lastAssistant?.text ?? "").trim()) {
-        try {
-          this.log("[loop] 补一轮收尾");
-          const prepared = this.prepare(goal);
-          const final = await this.provider.chat(
-            {
-              messages: [
-                ...prepared.messages,
-                {
-                  role: "user",
-                  content:
-                    "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把结论讲清楚；链接只挑最相关的 2~3 条给出，不要全部罗列。",
-                },
-              ],
-              tools: [],
-            },
-            signal,
-          );
-          if (final.reasoning) this.log(`[reasoning] ${final.reasoning}`);
-          if (final.text.trim()) {
-            lastText = final.text;
-            this.session.append({ type: "assistant.message", text: final.text, toolCalls: [] });
-          }
-        } catch (error) {
-          if (signal?.aborted) return cancelled();
-          this.log(`[loop] 收尾失败：${error instanceof Error ? error.message : String(error)}`);
-        }
+        const forced = await this.finalTurn(
+          goal,
+          "（系统提示）轮数已用尽，不要再用工具。立即根据上面已经拿到的结果直接回答用户：把结论讲清楚；链接只挑最相关的 2~3 条给出，不要全部罗列。",
+          signal,
+        );
+        if (forced) lastText = forced;
       }
 
       // 收尾期间也可能被取消；只有真正跑完才落 max-turns，避免一个回合出现两个 turn.end。
@@ -275,13 +315,59 @@ export class AgentLoop {
     }
   }
 
+  /** 时间是否已经不足以再跑一轮「带工具」的循环。 */
+  private outOfTime(): boolean {
+    if (this.deadlineAt === undefined) return false;
+    return Date.now() >= this.deadlineAt - this.finalReserveMs;
+  }
+
+  private finalInstruction(): string {
+    const left =
+      this.deadlineAt === undefined ? "" : `（剩余约 ${Math.max(0, Math.round((this.deadlineAt - Date.now()) / 1000))} 秒）`;
+    return [
+      `时间到${left}，不要再调用任何工具。`,
+      "立刻根据上面已经拿到的全部信息直接给出最终答案：第一行就是结论本身，后面最多两句补充；",
+      "信息不全也要给出最可能的答案，不要只用「无法确定」结束。",
+    ].join("");
+  }
+
+  /**
+   * 补一次「不许用工具」的收尾请求。
+   * 轮数用尽和墙钟到期走同一条路径，避免两套收尾逻辑给出两种格式的答案。
+   */
+  private async finalTurn(goal: string, instruction: string, signal?: AbortSignal): Promise<string | undefined> {
+    try {
+      this.log("[loop] 补一轮收尾");
+      const prepared = this.prepare(goal);
+      const final = await this.provider.chat(
+        {
+          messages: [...prepared.messages, { role: "user", content: instruction }],
+          tools: [],
+        },
+        signal,
+      );
+      if (final.reasoning) this.log(`[reasoning] ${final.reasoning}`);
+      if (final.text.trim()) {
+        this.session.append({ type: "assistant.message", text: final.text, toolCalls: [] });
+        return final.text;
+      }
+    } catch (error) {
+      if (signal?.aborted) return undefined;
+      this.log(`[loop] 收尾失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+    return undefined;
+  }
+
   /** 投影 + 预算检查；真的丢了消息才写一条 context.compacted，避免事件流被噪声塞满。 */
   private prepare(anchorText: string): ReturnType<typeof prepareContext> {
-    const systemPrompt = buildSystemPrompt({
+    const tools = this.registry.schemas();
+    const systemPrompt = this.buildPrompt({
       workspace: this.workspace,
-      tools: this.registry.schemas(),
+      tools,
       maxTurns: this.maxTurns,
       model: this.provider.name,
+      searchesUsed: this.searchesUsed,
+      ...(this.deadlineAt !== undefined ? { deadlineAt: this.deadlineAt } : {}),
     });
 
     const prepared = prepareContext(this.session.all, { systemPrompt, ...this.contextOptions, anchorText });

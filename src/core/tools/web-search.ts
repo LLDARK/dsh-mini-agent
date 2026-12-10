@@ -2,12 +2,13 @@
  * core/tools/web-search.ts —— 多后端联网搜索工具。
  *
  * 支持三个搜索后端（search backend）：
- *   - deepseek : DeepSeek 官方 Search API（POST /v1/tools/search，需 DEEPSEEK_API_KEY）
- *   - bing     : Bing 结果页抓取（免费、无需 key）
+ *   - bing     : Bing 搜索（免 key）。优先走 RSS 输出（结构化、快、无 JS 渲染），
+ *                失败再退回结果页抓取。这是跑分环境里唯一稳定可用的免费后端。
+ *   - deepseek : DeepSeek 官方 Search API（POST /v1/tools/search，需 DEEPSEEK_TOOLS_API_KEY）
  *   - tavily   : Tavily Search API（需 TAVILY_API_KEY）
  *
  * 通过环境变量 SEARCH_BACKEND 选择默认后端，可选：
- *   deepseek | bing | tavily | fusion
+ *   bing | deepseek | tavily | fusion
  * fusion = 同时调用所有「可用」后端（有 key 的 + 无需 key 的），
  *          按 URL 去重后合并结果，实现多 search backend 融合。
  * 模型每次调用也可传 backend 参数覆盖默认值。
@@ -25,24 +26,113 @@ interface SearchHit {
   backend: string;
 }
 
-type BackendName = "deepseek" | "bing" | "tavily";
+type BackendName = "bing" | "deepseek" | "tavily";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+/** 单个后端自己的超时：fusion 并发时，一个慢后端不该拖垮整次检索。 */
+const BACKEND_TIMEOUT_MS = 12_000;
 
 function decodeEntities(s: string): string {
   return s
     .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&[a-z#0-9]+;/gi, "");
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&amp;/g, "&");
 }
 
-/** 后端 1：DeepSeek 官方 Search API */
+function stripTags(s: string): string {
+  return decodeEntities(s.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+function untagCdata(s: string): string {
+  return s.replace(/^<!\[CDATA\[/, "").replace(/\]\]>$/, "");
+}
+
+/** 后端 1a：Bing RSS。结构化、无需 key、比抓 HTML 稳定得多。 */
+async function searchBingRss(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const responses: string[] = [];
+  for (const host of ["https://www.bing.com", "https://cn.bing.com"]) {
+    const url = `${host}/search?q=${encodeURIComponent(query)}&format=rss&count=${Math.max(10, count)}`;
+    const response = await fetch(url, {
+      headers: { "user-agent": UA, "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" },
+      signal,
+      redirect: "follow",
+    });
+    if (!response.ok) continue;
+    const body = await response.text();
+    if (!/<item>/.test(body)) continue;
+    responses.push(body);
+    break;
+  }
+  if (responses.length === 0) return [];
+
+  const hits: SearchHit[] = [];
+  for (const block of responses[0]!.match(/<item>[\s\S]*?<\/item>/g) ?? []) {
+    const title = stripTags(/<title>([\s\S]*?)<\/title>/.exec(block)?.[1] ?? "");
+    const linkRaw = untagCdata(/<link>([\s\S]*?)<\/link>/.exec(block)?.[1] ?? "").trim();
+    const description = stripTags(/<description>([\s\S]*?)<\/description>/.exec(block)?.[1] ?? "");
+    const pubDate = stripTags(/<pubDate>([\s\S]*?)<\/pubDate>/.exec(block)?.[1] ?? "");
+    if (!linkRaw) continue;
+    let url: string;
+    try {
+      url = new URL(linkRaw, "https://www.bing.com").toString();
+    } catch {
+      continue;
+    }
+    hits.push({
+      title,
+      url,
+      snippet: description,
+      ...(pubDate ? { date: pubDate } : {}),
+      backend: "bing",
+    });
+    if (hits.length >= count) break;
+  }
+  return hits;
+}
+
+/** 后端 1b：Bing 结果页抓取（RSS 不可用时的退路）。 */
+async function searchBingHtml(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=zh-cn&count=${Math.max(10, count)}`;
+  const response = await fetch(url, { headers: { "user-agent": UA }, signal, redirect: "follow" });
+  if (!response.ok) throw new Error(`Bing ${response.status}`);
+  const html = await response.text();
+
+  const hits: SearchHit[] = [];
+  for (const block of html.match(/<li class="b_algo"[\s\S]*?<\/li>/g) ?? []) {
+    const link = block.match(/<h2[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!link) continue;
+    const para = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+    hits.push({
+      title: stripTags(link[2] ?? ""),
+      url: decodeEntities(link[1] ?? ""),
+      snippet: para?.[1] ? stripTags(para[1]) : "",
+      backend: "bing",
+    });
+    if (hits.length >= count) break;
+  }
+  return hits;
+}
+
+/** 后端 1：Bing，先 RSS 再 HTML。 */
+async function searchBing(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const rss = await searchBingRss(query, count, signal);
+  if (rss.length > 0) return rss;
+  const html = await searchBingHtml(query, count, signal);
+  // 过长查询偶尔空结果：退化成首个关键词重试一次
+  if (html.length === 0 && query.includes(" ")) {
+    return searchBing(query.split(" ")[0] ?? query, count, signal);
+  }
+  return html;
+}
+
+/** 后端 2：DeepSeek 官方 Search API */
 async function searchDeepseek(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
   // 联网工具走 DeepSeek 官方接口，用独立的 tools key（可与对话模型 key 不同）
   const apiKey = process.env.DEEPSEEK_TOOLS_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
@@ -67,33 +157,6 @@ async function searchDeepseek(query: string, count: number, signal: AbortSignal)
   }));
 }
 
-/** 后端 2：Bing 结果页抓取（免费兜底，无需 key） */
-async function searchBing(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
-  const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=zh-cn`;
-  const response = await fetch(url, { headers: { "user-agent": UA }, signal, redirect: "follow" });
-  const html = await response.text();
-  if (!response.ok) throw new Error(`Bing ${response.status}`);
-
-  const hits: SearchHit[] = [];
-  for (const block of html.match(/<li class="b_algo"[\s\S]*?<\/li>/g) ?? []) {
-    const link = block.match(/<h2[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
-    if (!link) continue;
-    const para = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
-    hits.push({
-      title: decodeEntities((link[2] ?? "").replace(/<[^>]+>/g, "")).trim(),
-      url: decodeEntities(link[1] ?? ""),
-      snippet: para?.[1] ? decodeEntities(para[1].replace(/<[^>]+>/g, "")).trim() : "",
-      backend: "bing",
-    });
-    if (hits.length >= count) break;
-  }
-  // 过长查询偶尔空结果：退化成首个关键词重试一次
-  if (hits.length === 0 && query.includes(" ")) {
-    return searchBing(query.split(" ")[0] ?? query, count, signal);
-  }
-  return hits;
-}
-
 /** 后端 3：Tavily Search API（需 TAVILY_API_KEY） */
 async function searchTavily(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
   const apiKey = process.env.TAVILY_API_KEY ?? "";
@@ -116,8 +179,8 @@ async function searchTavily(query: string, count: number, signal: AbortSignal): 
 }
 
 const BACKENDS: Record<BackendName, (q: string, n: number, s: AbortSignal) => Promise<SearchHit[]>> = {
-  deepseek: searchDeepseek,
   bing: searchBing,
+  deepseek: searchDeepseek,
   tavily: searchTavily,
 };
 
@@ -129,10 +192,21 @@ function backendAvailable(name: BackendName): boolean {
   return false;
 }
 
+/** 给单个后端套一层超时，避免并发时被最慢的那个拖住。 */
+function withTimeout(signal: AbortSignal, ms: number): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+}
+
 /** fusion：并发跑所有可用后端，按 URL 去重合并，保留最先出现的来源标记。 */
-async function searchFusion(query: string, count: number, signal: AbortSignal): Promise<{ hits: SearchHit[]; used: string[]; failed: string[] }> {
+async function searchFusion(
+  query: string,
+  count: number,
+  signal: AbortSignal,
+): Promise<{ hits: SearchHit[]; used: string[]; failed: string[] }> {
   const names = (Object.keys(BACKENDS) as BackendName[]).filter(backendAvailable);
-  const settled = await Promise.allSettled(names.map((name) => BACKENDS[name](query, count, signal)));
+  const settled = await Promise.allSettled(
+    names.map((name) => BACKENDS[name](query, count, withTimeout(signal, BACKEND_TIMEOUT_MS))),
+  );
   const hits: SearchHit[] = [];
   const seen = new Set<string>();
   const used: string[] = [];
@@ -160,18 +234,18 @@ export const webSearchTool: Tool = {
   schema: {
     name: "web_search",
     description:
-      "联网搜索实时网页信息。支持多搜索后端：deepseek、bing、tavily，以及 fusion（融合全部可用后端并去重）。返回标题、链接、摘要和网页正文。需要外部信息时优先用它，不要凭记忆编造。",
+      "联网搜索实时网页信息。支持多搜索后端：bing、deepseek、tavily，以及 fusion（融合全部可用后端并去重）。返回标题、链接、摘要和网页正文。需要外部信息时优先用它，不要凭记忆编造。",
     parameters: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "搜索词，1-128 个字符。支持 site:、-、\"精确短语\"、after:、before:、lang: 等语法。",
+          description: "搜索词，1-128 个字符。支持 site:、-、\"精确短语\"、after:、before: 等语法。",
         },
         count: { type: "number", description: "返回结果条数，1-50，默认 5。" },
         backend: {
           type: "string",
-          enum: ["deepseek", "bing", "tavily", "fusion"],
+          enum: ["bing", "deepseek", "tavily", "fusion"],
           description: "指定搜索后端；不传则用环境变量 SEARCH_BACKEND 的值（默认 fusion）。",
         },
       },
@@ -205,12 +279,12 @@ export const webSearchTool: Tool = {
       } else {
         const name = requested as BackendName;
         if (!(name in BACKENDS)) {
-          return { ok: false, content: `未知后端：${requested}（可选 deepseek/bing/tavily/fusion）` };
+          return { ok: false, content: `未知后端：${requested}（可选 bing/deepseek/tavily/fusion）` };
         }
         if (!backendAvailable(name)) {
           return { ok: false, content: `后端 ${name} 不可用：缺少对应的 API Key` };
         }
-        hits = await BACKENDS[name](query, count, signal);
+        hits = await BACKENDS[name](query, count, withTimeout(signal, BACKEND_TIMEOUT_MS * 2));
         used = [name];
       }
 
@@ -239,3 +313,6 @@ export const webSearchTool: Tool = {
     }
   },
 };
+
+/** 供测试与自测脚本使用：直接调某个后端，不经过 ToolRegistry。 */
+export const __testing = { searchBing, searchBingRss, searchBingHtml, searchFusion };

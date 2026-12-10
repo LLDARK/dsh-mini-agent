@@ -2,7 +2,7 @@
 
 ![Geass logo](assets/geass-logo.png)
 
-对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天。命令行里这个 agent 叫 **Geass**（英文名）。
+对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天与**平台跑分**（Harness Bench 无头入口）。命令行里这个 agent 叫 **Geass**（英文名）。
 
 ## 用 Geass 启动
 
@@ -24,10 +24,12 @@ Geass --help                   # 帮助
 | Agent 主循环：模型发起工具调用 → 执行 → 结果回灌 → 收尾 | `src/core/agent-loop/index.ts` |
 | 只追加事件流（会话落盘、回放、压缩、分叉、修复悬空调用） | `src/core/session/` |
 | 工具注册表：schema 生成、参数校验、异常兜底 | `src/core/tools/registry.ts` |
-| **web_search**：多后端联网搜索（deepseek / bing / tavily / fusion） | `src/core/tools/web-search.ts` |
+| **web_search**：多后端联网搜索（bing / deepseek / tavily / fusion） | `src/core/tools/web-search.ts` |
 | **image_search**：图片 / GIF 动图直链搜索（要表情包、动图链接时用） | `src/core/tools/image-search.ts` |
 | **web_fetch**：DeepSeek 官方 Fetch API，抓取网页转 Markdown | `src/core/tools/web-fetch.ts` |
+| **fetch_page**：自带抓取器（HTML → 正文 + 图片直链），不依赖任何 key | `src/core/tools/fetch-page.ts` |
 | fetch_page / read_file / write_file / list_dir（带工作区沙箱） | `src/core/tools/` |
+| **Harness Bench 无头入口**：`--baseurl/--key/prompt`、`<hb_result>`、轨迹 jsonl、产物提交 | `src/bench.ts` + `src/core/bench/` |
 | 插件式装配：`createAgent()` 门面替换 provider 即可换模型 | `src/core/agent/index.ts` |
 | 命令行交互聊天（`npm run demo`，输入 `exit` 退出） | `src/cli.ts` |
 
@@ -37,8 +39,8 @@ Geass --help                   # 帮助
 
 | 后端 | 说明 | 需要的 key |
 |---|---|---|
+| `bing` | Bing 搜索，优先 RSS 输出（结构化、快），失败退回结果页抓取 | 无（免费兜底） |
 | `deepseek` | DeepSeek 官方 Search API | `DEEPSEEK_TOOLS_API_KEY` |
-| `bing` | Bing 结果页抓取 | 无（免费兜底） |
 | `tavily` | Tavily Search API | `TAVILY_API_KEY` |
 | `fusion` | 并发调用所有可用后端，按 URL 去重合并 | 自动跳过没 key 的后端 |
 
@@ -46,7 +48,7 @@ Geass --help                   # 帮助
 - 环境变量：`SEARCH_BACKEND=fusion`（默认 fusion）
 - 模型调用时传 `backend` 参数覆盖
 
-融合实现要点：`Promise.allSettled` 并发、按 URL 归一化去重、逐个后端记录成功/失败，单个后端失败不影响整体。Fetch 统一走 DeepSeek 官方接口。
+融合实现要点：`Promise.allSettled` 并发、每个后端单独超时（避免被最慢的拖住）、按 URL 归一化去重、逐个后端记录成功/失败，单个后端失败不影响整体。
 
 ### 双 key 设计（对话与联网分开）
 
@@ -57,7 +59,79 @@ Geass --help                   # 帮助
   - 阿里云 key 调不了 DeepSeek 的 `/v1/tools/search` 和 `/v1/tools/fetch`，所以工具用单独的 key
   - 不填则回退用 `DEEPSEEK_API_KEY`（单 key 场景仍可用）
 - `.env` 的值会覆盖同名环境变量，改完配置直接生效。
+- 跑分模式下 `--baseurl/--key` 优先于 `.env`：平台的临时凭据只用于那一题，不会被本地配置顶掉。
 
+## Harness Bench 跑分
+
+平台：`https://bench.ainami.tech:3071`。当前只有 **WebSearch Bench v1**：7 道题，按 `accuracy@1`
+排名，同分时依次比 `total_tokens`（少者优）、`duration_ms`（快者优）。也就是说
+「答对 7 道」是满分线，成本和耗时决定同分时的名次。
+
+### 一、入口契约
+
+Runner 每次启动一道题（独立临时目录，180 秒硬超时），固定传 6 个参数：
+
+```powershell
+dsh --baseurl "<模型地址>" --key "<临时凭据>" prompt "<完整提示词>"
+```
+
+- 模型请求发往 `<baseurl>/chat/completions`，凭据放在 `Authorization: Bearer`；
+- 提示词是**一个**字符串，原样保留空格、引号、换行和附件链接；
+- 程序在 stdout 输出一对 `<hb_result>` 标记，块内**只有一个** JSON 对象，然后以 0 退出：
+
+```
+<hb_result>
+{
+  "answer": "最终答案",
+  "outputs": [{"path": "answer.txt", "content": "这个文件是什么"}],
+  "trace": "C:\\Users\\...\\bench_trace.jsonl"
+}
+</hb_result>
+```
+
+`answer` 是字符串；`outputs` 是文件数组（没有就 `[]`），`content` 必须是非空简介；
+`trace` 是本机轨迹文件的**绝对路径**，UTF-8、一行一个 JSON、`seq` 从 0 连续、
+`turn` 从 1 开始（首轮前的系统提示用 0）、`time` 是 Unix 毫秒。日志随便打，只要在标记外或走 stderr。
+
+### 二、构建与自测（不需要账号、不花 token）
+
+```powershell
+npm run bench:build      # esbuild 打包 → dist/bench.mjs（冷启动几十毫秒）
+npm run bench:exe        # csc 编译 → dsh.exe（原生转发 argv，避开 %* 改写）
+npm run bench:selftest   # 假模型服务端到端验证：结果块 / 轨迹 / 产物 / 退出码
+npm test                 # 单测（含 bench 协议层）
+```
+
+自测把 Runner 会校验的硬性规则全部覆盖一遍；任何一条不通过都会打印出来，便于在登录前先修。
+
+### 三、跑分
+
+下载 Windows Runner（`harness-bench-windows-amd64.exe`），登录后执行：
+
+```powershell
+.\harness-bench.exe login https://bench.ainami.tech:3071
+.\harness-bench.exe run --data-id websearch-bench@v1 -- "<项目目录>\dsh.exe"
+```
+
+`--` 后面只接一个可执行文件；路径含空格时用双引号包住。中断后 `--resume <run_id>` 续跑，
+想刷新一轮加 `--rerun`。
+
+### 四、实现要点与取舍
+
+| 关注点 | 做法 | 为什么 |
+|---|---|---|
+| 参数不丢 | `dsh.exe` 原生启动器，argv 逐字节转发 | 批处理 `%*` 会改写 `% & \|`，提示词带换行时更危险 |
+| 别被硬超时杀掉 | 主循环内 `deadlineAt` + 截止前强制「不许用工具」的一轮收尾 | 进程被 kill 就一条轨迹都交不上，等于 0 分 |
+| 每轮都知情 | 系统提示词动态写入剩余秒数与已用检索次数 | 模型会无意识地把时间烧在「再搜一次」上 |
+| 答案能比对 | 首行就是结论，最多两句补充；自动剥掉「答案：」、思考块、代码围栏 | `accuracy@1` 只看答案本身 |
+| 少花 token | 只注册 5 个工具、检索结果按 1200 字截断、历史只保留 16 条 | 同分比 `total_tokens` |
+| 少花时间 | Bing 优先走 RSS（一次请求拿结构化结果）、单后端 12 秒超时 | 同分比 `duration_ms` |
+| 不靠单一检索源 | `fusion` 同时跑 bing / deepseek / tavily，去重合并 | 单源被限流时有兜底 |
+| 轨迹必须合法 | 事件流 → 轨迹是一次显式投影，写盘前自检 seq/turn/time | 轨迹不合法该题直接判 `output_error` |
+| 不污染工作目录 | 会话落在系统临时目录，产物只收本次新增文件 | 题目目录里的旧文件不该被当成产物 |
+
+可选环境变量：`DSH_BENCH_MODEL`（覆盖模型名）、`DSH_BENCH_TASK_TIMEOUT_MS`（默认 180000）、
+`DSH_NODE`（指定 node 路径）。
 
 ## 运行
 
@@ -66,7 +140,7 @@ export PATH=/usr/local/nodejs/bin:$PATH   # 本机 node 不在默认 PATH 时需
 npm install
 cp .env.example .env                       # 填入自己的 DEEPSEEK_API_KEY
 npm run typecheck                          # 类型检查
-npm test                                   # 11 个单测
+npm test                                   # 单测
 npm run crawl -- --task "搜索 DeepSeek 最新消息并总结"   # 单次任务
 npm run demo                               # 交互式命令行聊天
 ```
@@ -84,28 +158,35 @@ src/
   core/
     types.ts                 公共契约
     env.ts                   .env 加载器
-    llm/                     DeepSeek 客户端 + 测试用脚本化模型
+    llm/                     DeepSeek 客户端（含模型名回退）+ 测试用脚本化模型
     session/                 事件流、投影、压缩、修复、分叉
-    tools/                   工具注册 + web_search / image_search / web_fetch / 文件工具
+    tools/                   工具注册 + web_search / image_search / web_fetch / fetch_page / 文件工具
     scope/                   工作区路径沙箱
     system-prompt/           运行期系统提示词
     agent-loop/              主循环（核心）
     agent/                   门面
+    bench/                   跑分协议层：参数、轨迹、结果块、产物、提示词、编排
   cli.ts                     命令行入口
+  bench.ts                   跑分无头入口（dsh）
+tools/DshLauncher.cs         dsh.exe 的源码（原生参数转发）
+scripts/                     打包、编译启动器、端到端自测、假模型服务
 assets/                      Geass logo / 方形图标
-tests/                       41 个 node:test 单测
+tests/                       单测
 ```
 
 ## 设计取舍
 
-- **事件是事实，消息是视图**：`Session` 只追加事件，`projectEvents()` 负责投影；压缩、分叉、UI 都读同一份事件。
+- **事件是事实，消息是视图**：`Session` 只追加事件，`projectEvents()` 负责投影；压缩、分叉、UI、轨迹都读同一份事件。
 - **配对不可破**：`assistant.tool_calls` 与 `tool.tool_call_id` 必须成对，中断留下的悬空调用由 `repair.ts` 补占位。
 - **工具失败不掀桌**：`ToolRegistry.execute` 把异常收敛成 `ok:false` 的结果，模型能看到原因并改变策略。
 - **联网工具与模型解耦**：Search/Fetch 以普通 Tool 实现，agent loop 不感知具体 API；换 provider 或换搜索引擎只改对应文件。
-- **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断（允许重试一次，第三次才算打转），轮数由 `maxTurns` 兜底。
-- **预算宁宽勿窄**：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS`、`KUN_TOOL_TIMEOUT_MS` 覆盖，无需改代码。
-- **思考只给要点**：推理模型对简单问题也会写一长段自我检查，所以 `foldThought()` 只展示前 3 句 + 最后 1 句，其余折成一行提示；`KUN_HIDE_THOUGHT=1` 可完全关掉思考块。完整推理仍留在会话事件流里，可回查。
+- **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断（允许重试一次，第三次才算打转），轮数与时间双重兜底。
+- **两种模式两套提示词**：交互模式讲「交付物」，跑分模式讲「答对」——同一份提示词同时干这两件事只会两头不讨好。
+- **预算宁宽勿窄**（交互模式）：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS`、`KUN_TOOL_TIMEOUT_MS` 覆盖，无需改代码。
+- **思考只给要点**：推理模型对简单问题也会写一长段自我检查，所以 `foldThought()` 只展示前 3 句 + 最后 1 句；`KUN_HIDE_THOUGHT=1` 可完全关掉思考块。完整推理仍留在会话事件流里，可回查。
 
 ## 安全
 
 `.env` 已加入 `.gitignore`，API Key 不会进仓库。提交前请确认 `git status` 里没有 `.env`。
+跑分时平台给的临时凭据只存在于进程内存与请求头里：日志、stdout、答案都会先脱敏，
+不会落到 `bench_trace.jsonl`。

@@ -15,7 +15,7 @@ export interface EventBase {
 export type AgentEvent = EventBase &
   (
     | { type: "session.start"; goal: string; model: string; workspace: string }
-    | { type: "user.message"; text: string }
+    | { type: "user.message"; text: string; images?: string[] }
     | { type: "assistant.message"; text: string; toolCalls: ToolCall[] }
     | { type: "tool.result"; callId: string; name: string; ok: boolean; content: string }
     | { type: "context.compacted"; dropped: number; note: string }
