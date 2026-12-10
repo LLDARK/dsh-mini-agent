@@ -15,7 +15,7 @@ Geass --task "..."             # 显式写法（等价）
 Geass --help                   # 帮助
 ```
 
-`Geass.cmd` 是启动器：设置 Node 路径、进入项目目录、调用 `tsx src/cli.ts`。把 PATH 里的 `Geass.cmd` 指向它可以全局使用。环境变量前缀仍保留 `KUN_`（历史兼容），只影响配置名，不影响命令名；旧的 `kun` 命令保留为兼容别名。
+`Geass.cmd` 是启动器：自动查找 Node（`DSH_NODE` → PATH → 常见安装位置）、进入项目目录、调用 `tsx src/cli.ts`。把 PATH 里的 `Geass.cmd` 指向它可以全局使用。环境变量前缀仍保留 `KUN_`（历史兼容），只影响配置名，不影响命令名。
 
 ## 已实现的能力
 
