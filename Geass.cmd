@@ -1,8 +1,11 @@
 @echo off
-rem Geass.cmd —— 交互式命令行入口（Geass）。
+rem Geass.cmd - interactive CLI entry for the Geass agent.
 rem
-rem node 不在 PATH 时依次尝试：DSH_NODE → PATH → workbuddy 的版本目录 → Program Files。
-rem 版本目录会随升级变化（例如 22.22.2-6 → 22.23.4-6），写死路径曾经让这个入口失效。
+rem Keep this file ASCII-only: cmd.exe parses batch files with the OEM codepage,
+rem so non-ASCII comments get mangled and may be executed as commands.
+rem
+rem Node lookup order: DSH_NODE -> node.exe on PATH -> workbuddy node versions
+rem (newest first) -> Program Files\nodejs.
 setlocal
 set "ROOT=%~dp0"
 set "NODE_EXE=%DSH_NODE%"
@@ -19,5 +22,5 @@ if not defined NODE_EXE goto nonode
 exit /b %ERRORLEVEL%
 
 :nonode
-echo [Geass] 找不到 node.exe：请设置 DSH_NODE 或把 node 放进 PATH 1>&2
+echo [Geass] node.exe not found. Set DSH_NODE or add node to PATH. 1>&2
 exit /b 127

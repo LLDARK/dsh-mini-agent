@@ -1,8 +1,10 @@
 @echo off
-rem dsh.cmd —— 跑分入口的批处理启动器（dsh.exe 的退路）。
+rem dsh.cmd - batch fallback launcher for the Harness Bench entry point.
 rem
-rem 优先使用 dsh.exe：原生进程能逐字节保留提示词里的换行与特殊字符。
-rem 只有在 dsh.exe 缺失时才走这里，参数经 %* 转发，cmd 会改写 % & | 等字符。
+rem Prefer dsh.exe: a native launcher forwards argv byte-for-byte, while %* here
+rem may rewrite % & | inside the prompt. Use this file only when dsh.exe is absent.
+rem
+rem Keep this file ASCII-only: cmd.exe parses batch files with the OEM codepage.
 setlocal
 set "ROOT=%~dp0"
 set "NODE_EXE=%DSH_NODE%"
@@ -24,5 +26,5 @@ exit /b %ERRORLEVEL%
 exit /b %ERRORLEVEL%
 
 :nonode
-echo [dsh] 找不到 node.exe：请设置 DSH_NODE 或把 node 放进 PATH 1>&2
+echo [dsh] node.exe not found. Set DSH_NODE or add node to PATH. 1>&2
 exit /b 127
