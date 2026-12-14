@@ -16,3 +16,4 @@ launcher-node.txt
 dsh-launcher.log
 .attachments/
 harness-bench.exe
+.harness-bench-*.old
