@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "agent-harness-core",
   "version": "0.1.0",
   "private": true,
@@ -13,6 +13,7 @@
     "bench:build": "node scripts/build-bench.mjs",
     "bench:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-launcher.ps1",
     "bench:selftest": "node scripts/bench-selftest.mjs",
+    "bench:audit": "node scripts/bench-audit.mjs",
     "bench": "node dist/bench.mjs"
   },
   "devDependencies": {
