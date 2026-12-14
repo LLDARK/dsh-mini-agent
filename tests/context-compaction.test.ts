@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 上下文压缩的「连续性」回归测试。
  *
  * 缺陷：历史超预算时只做机械丢弃，压缩后模型只剩「当前提问 + 最近几步」，
@@ -194,6 +194,36 @@ test("预算过小时不注入骨架，避免把真实内容挤掉", () => {
   });
 
   assert.equal(skeletonOf(prepared.messages), undefined, "预算低于阈值时不应注入骨架");
+});
+
+test("极端输入下收敛有上限：不会死循环，也不会无限丢组", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "极端输入", model: "test", workspace: "/w" });
+  // 2000 轮、每轮一大块工具结果：远超任何预算，逼着压缩把所有组丢光
+  for (let i = 1; i <= 2_000; i += 1) {
+    session.append({ type: "user.message", text: `第 ${i} 轮` });
+    session.append({
+      type: "assistant.message",
+      text: "",
+      toolCalls: [{ id: `x${i}`, name: "web_search", arguments: `{"i":${i}}` }],
+    });
+    session.append({ type: "tool.result", callId: `x${i}`, name: "web_search", ok: true, content: "结果".repeat(500) });
+  }
+
+  const started = Date.now();
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 1_000,
+    keepRecentMessages: 2,
+    foldToolResultChars: 50,
+  });
+  const elapsed = Date.now() - started;
+
+  assert.ok(prepared.droppedMessages > 0, "应当触发压缩");
+  assert.ok(elapsed < 5_000, `压缩耗时异常（疑似未收敛）：${elapsed}ms`);
+  // 收敛后仍必须是合法上下文：system 在最前，且不会残留孤儿 tool 消息打头
+  assert.equal(prepared.messages[0]?.role, "system");
+  assert.notEqual(prepared.messages[1]?.role, "tool");
 });
 
 test("骨架本身也计入预算：注入后不会把上下文撑爆太多", () => {

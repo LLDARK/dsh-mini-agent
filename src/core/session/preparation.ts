@@ -17,6 +17,12 @@ const SKELETON_MAX_CHARS = 1_200;
 const SKELETON_BUDGET_RATIO = 0.2;
 /** 预算小到这个程度就不塞骨架了：塞进去只会把真实内容挤掉。 */
 const SKELETON_MIN_CHARS = 200;
+/**
+ * 「丢组 → 重建摘要 → 再判断」的最大轮数。
+ * 每轮必然丢至少一组（否则直接 break），组数是有限的，所以本来就会停；
+ * 这个上限是给未来改动留的保险，避免有人在循环里加入不减少组的分支后变成死循环。
+ */
+const SKELETON_MAX_PASSES = 3;
 
 /** 粗略 token 估算：CJK 按 1 字 1 token，其余按 4 字符 1 token。够用且不引依赖。 */
 export function estimateTokens(text: string): number {
@@ -214,22 +220,21 @@ export function prepareContext(
   );
   if (droppedMessages > 0 && skeletonCap >= SKELETON_MIN_CHARS) {
     skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap);
-    if (skeleton) {
-      // 骨架自己也占预算：不够就再丢几组，并把新的压缩条数写回摘要。
-      // 组丢光仍超预算时接受这点溢出——骨架比多留一组工具结果更值得。
+    // 骨架自己也占预算：不够就再丢几组，并把新的压缩条数写回摘要。
+    // 组丢光仍超预算时接受这点溢出——骨架比多留一组工具结果更值得。
+    for (let pass = 0; skeleton && pass < SKELETON_MAX_PASSES; pass += 1) {
       const skeletonMessage: ChatMessage = { role: "user", content: skeleton };
-      let extraDropped = 0;
+      let droppedThisPass = 0;
       while (
         groups.length > 0 &&
         countTokens([...(anchor ?? []), skeletonMessage, ...groups.flat()]) > budget
       ) {
         const removed = groups.shift()!;
         droppedMessages += removed.length;
-        extraDropped += removed.length;
+        droppedThisPass += removed.length;
       }
-      if (extraDropped > 0) {
-        skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap) ?? skeleton;
-      }
+      if (droppedThisPass === 0) break; // 已经装得下
+      skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap) ?? skeleton;
     }
   }
 
