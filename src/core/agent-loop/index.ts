@@ -120,6 +120,8 @@ export class AgentLoop {
   private readonly deliverables: boolean;
   private readonly saturationNudge: boolean;
   private readonly rejectGiveUp: boolean;
+  /** 日志回调抛异常被吞掉的次数。观测用：兜底行为不变，但不再完全静默。 */
+  private droppedLogs = 0;
   /** 本次运行已经用掉的检索次数，写进系统提示词里让模型自己配平。 */
   private searchesUsed = 0;
 
@@ -186,6 +188,11 @@ export class AgentLoop {
     // 检索饱和判定：连续几轮都拿不到新链接，说明再换源也没用
     const seenUrls = new Set<string>();
     let dryRetrievals = 0;
+    /**
+     * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
+     * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
+     */
+    let turnStartIndex = 0;
     const withLinks = (text: string): SuggestedLink[] =>
       // 图片类请求只认真实图片直链；找不到时宁可如实说没找到，也不拿平台搜索页冒充交付物。
       wanted.includes("link") && !wanted.includes("image") && !hasUrl(text) ? buildSearchLinks(goal) : [];
@@ -230,6 +237,8 @@ export class AgentLoop {
           signal,
         );
 
+        // 记录本轮边界：从这里开始的事件才可能包含本轮的 tool_call
+        turnStartIndex = this.session.all.length;
         this.session.append({
           type: "assistant.message",
           text: reply.text,
@@ -305,8 +314,8 @@ export class AgentLoop {
         }
 
         // 不变式：本轮写入的每条 tool_call 都必须有对应 result。
-        // 正常路径走到这里是空操作；留着是为了任何将来新增的 continue/return 分支都不会漏写。
-        this.closePendingCalls("incomplete", "本轮工具调用未全部返回");
+        // 热路径只扫本轮新增的事件；异常/取消等终极路径会全量再扫一次。
+        this.closePendingCalls("incomplete", "本轮工具调用未全部返回", turnStartIndex);
 
         // 工具执行期间被中断：本轮的调用结果已经补齐，直接结束，不再进入下一轮模型请求。
         if (signal?.aborted) return cancelled();
@@ -505,11 +514,21 @@ export class AgentLoop {
    * 为什么放在这一层：call 的写入点在 run() 里，任何执行期异常、取消、超时都可能
    * 让后面的 result 写不进去。与其在图里每个分支各写一遍，不如在边界收口一次。
    *
+   * 扫描范围：`fromIndex` 用于热路径（每轮工具循环结束）只扫本轮新增的事件——
+   * 悬空调用只可能来自本轮的 assistant.message，历史轮次在各自边界与每轮开头的
+   * repairIfNeeded 已经收敛过。终极路径（异常/取消/轮数用尽）传 0 全量扫一次，
+   * 保证「跑完这一轮，事件流里不残留任何孤儿」。
+   *
    * 幂等性：draft 每次都从**当前**事件流重算（repair.ts 的 findDanglingToolCalls），
    * 已经补过的调用不再出现在 draft 里，所以重复调用不会写出第二个 result。
    */
-  private closePendingCalls(label: "cancelled" | "error" | "incomplete", reason: string): void {
-    const drafts = buildRepairDrafts(this.session.all);
+  private closePendingCalls(
+    label: "cancelled" | "error" | "incomplete",
+    reason: string,
+    fromIndex = 0,
+  ): void {
+    const events = fromIndex > 0 ? this.session.all.slice(fromIndex) : this.session.all;
+    const drafts = buildRepairDrafts(events);
     if (drafts.length === 0) return;
 
     const time = new Date().toISOString();
@@ -562,8 +581,18 @@ export class AgentLoop {
     try {
       this.log(line);
     } catch {
-      // 忽略：日志是辅助信息，事件流才是事实
+      // 日志是辅助信息，事件流才是事实：吞掉异常，但要计数，不能完全静默
+      this.droppedLogs += 1;
     }
+  }
+
+  /**
+   * 被吞掉的日志回调异常次数。
+   * 观测用：兜底行为不变，但调用方（测试、CLI、跑分入口）可以据此判断
+   * 「界面回调在抛错」而不是「工具真的全失败」。
+   */
+  get droppedLogCount(): number {
+    return this.droppedLogs;
   }
 }
 

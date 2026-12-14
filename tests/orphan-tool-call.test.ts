@@ -194,6 +194,54 @@ test("孤儿兜底：模型在工具完成后抛错 → 不重复写 result", as
   assertReplayValid(session, "模型调用失败");
 });
 
+test("观测：日志回调抛错被吞掉时会计数，而不是完全静默", async () => {
+  const workspace = makeWorkspace();
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const registry = registryWith(fakeTool("never_runs2", async () => ({ ok: true, content: "不该跑到这里" })));
+  // 只在「工具执行」相关的日志上抛错：这样 assistant.tool_calls 已写入、
+  // 工具还没来得及执行，正好落进 failCall + safeLog 这条降级路径
+  const log = (line: string): void => {
+    if (line.includes("[tool]")) throw new Error("界面回调炸了");
+  };
+  const provider = new ScriptedProvider([callTool("call_silent", "never_runs2", {}), say("收尾。")]);
+
+  const loop = new AgentLoop({ provider, registry, session, workspace, maxTurns: 2, log });
+  await loop.run("日志在工具阶段抛错");
+
+  assert.ok(loop.droppedLogCount > 0, "被吞掉的日志异常必须可观测");
+  // 兜底行为不受影响：调用照样被补成失败结果
+  const results = session.filter("tool.result").filter((e) => e.callId === "call_silent");
+  assert.equal(results.length, 1);
+  assert.equal(results[0]!.ok, false);
+  assertNoOrphans(session, "日志静默降级");
+  assertReplayValid(session, "日志静默降级");
+});
+
+test("热路径扫描边界：本轮之外的悬空调用不会被热路径重复处理", async () => {
+  const workspace = makeWorkspace();
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  // 手动种一条「上一轮遗留下来的」悬空调用
+  session.append({ type: "user.message", text: "上一轮" });
+  session.append({
+    type: "assistant.message",
+    text: "",
+    toolCalls: [{ id: "call_old", name: "ghost", arguments: "{}" }],
+  });
+  const registry = registryWith(fakeTool("ok_tool2", async () => ({ ok: true, content: "fine" })));
+  const provider = new ScriptedProvider([callTool("call_new", "ok_tool2", {}), say("完成。")]);
+
+  const loop = new AgentLoop({ provider, registry, session, workspace, maxTurns: 3 });
+  await loop.run("本轮正常完成");
+
+  // 旧孤儿由「每轮开头 repairIfNeeded」收敛，新调用只有一条真实结果，两者都不重复
+  const oldResults = session.filter("tool.result").filter((e) => e.callId === "call_old");
+  const newResults = session.filter("tool.result").filter((e) => e.callId === "call_new");
+  assert.equal(oldResults.length, 1, "历史悬空调用应被补齐且只有一条");
+  assert.equal(newResults.length, 1, "本轮调用只有一条结果");
+  assertNoOrphans(session, "边界扫描");
+  assertReplayValid(session, "边界扫描");
+});
+
 test("正常路径：多工具调用各自恰好一条 result，不重复", async () => {
   const workspace = makeWorkspace();
   const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
