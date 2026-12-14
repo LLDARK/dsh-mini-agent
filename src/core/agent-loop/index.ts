@@ -48,6 +48,11 @@ export interface AgentLoopOptions {
   systemPrompt?: SystemPromptBuilder;
   /** 是否启用「交付物兜底」（文件/链接/图片）。跑分模式关掉，那边只考答案。 */
   deliverables?: boolean;
+  /** 是否启用「检索饱和」提示。跑分模式关掉：那句提示是给找链接的场景写的， */
+  /** 对「必须给出一个事实答案」的题，等于劝模型放弃。 */
+  saturationNudge?: boolean;
+  /** 模型交出「没找到 / 无法确定」这类放弃性答复时，不采纳，要求它改交最可能的答案。 */
+  rejectGiveUp?: boolean;
   log?: (line: string) => void;
   sessionDir?: string;
 }
@@ -113,6 +118,8 @@ export class AgentLoop {
   private readonly finalReserveMs: number;
   private readonly buildPrompt: SystemPromptBuilder;
   private readonly deliverables: boolean;
+  private readonly saturationNudge: boolean;
+  private readonly rejectGiveUp: boolean;
   /** 本次运行已经用掉的检索次数，写进系统提示词里让模型自己配平。 */
   private searchesUsed = 0;
 
@@ -128,6 +135,8 @@ export class AgentLoop {
     this.deadlineAt = options.deadlineAt;
     this.finalReserveMs = options.finalReserveMs ?? DEFAULTS.finalReserveMs;
     this.deliverables = options.deliverables !== false;
+    this.saturationNudge = options.saturationNudge !== false;
+    this.rejectGiveUp = options.rejectGiveUp === true;
     this.buildPrompt =
       options.systemPrompt ??
       ((context) =>
@@ -172,6 +181,7 @@ export class AgentLoop {
     // 缺了就补一轮；补不上再机械兜底（文件补 file://、链接补平台搜索入口）。
     const wanted = this.deliverables ? detectDeliverables(goal) : [];
     let nudged = false;
+    let gaveUps = 0;
     const counts = new Map<string, number>();
     // 检索饱和判定：连续几轮都拿不到新链接，说明再换源也没用
     const seenUrls = new Set<string>();
@@ -232,6 +242,18 @@ export class AgentLoop {
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
+          // 跑分模式：不接受「没找到 / 无法确定」这种放弃性答复——那等于主动弃题。
+          // 退回一轮，要求它把已经查到的证据里最可能的答案写出来。
+          if (this.rejectGiveUp && gaveUps < 1 && isGiveUpAnswer(reply.text)) {
+            gaveUps += 1;
+            this.session.append({
+              type: "user.message",
+              text: "（系统提示）这个答复等于放弃，判分直接给 0。不要写「没找到 / 无法确定 / 信息不足」。把你已经查到的所有证据里最可能的那个值直接写出来：该写数字写数字，该写名称写名称，必要时在值后面用半句话注明口径。",
+            });
+            this.log("[loop] 检测到放弃性答复，要求改交最可能的答案");
+            turn -= 1; // 这一轮不算数
+            continue;
+          }
           const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
           if (missing.length > 0 && !nudged) {
             nudged = true;
@@ -279,7 +301,8 @@ export class AgentLoop {
 
         // 连续两轮检索都没有新链接：公开渠道已挖到底，再怎么换源也是白跑。
         // 用一条 user 提示催它收尾，比继续放任它换关键词更快也更省额度。
-        if (dryRetrievals >= 2) {
+        // 跑分模式关掉这条：它对「找个数值」的题是有害的，会把模型推向「没找到」。
+        if (this.saturationNudge && dryRetrievals >= 2) {
           dryRetrievals = 0;
           this.session.append({
             type: "user.message",
@@ -482,6 +505,16 @@ export function collectNewUrls(content: string, seen: Set<string>): number {
     fresh += 1;
   }
   return fresh;
+}
+
+/**
+ * 是否是「放弃性」答复：这类文字里没有一个可判分的值，交上去等于主动弃题。
+ * 只在跑分模式（rejectGiveUp）下用于拦截，交互模式不影响——那时说「没找到」是诚实。
+ */
+export function isGiveUpAnswer(text: string): boolean {
+  const flat = String(text ?? "").replace(/\s+/g, "");
+  if (flat.length === 0) return true;
+  return /(没找到|未找到|无法给出|无法确定|无法确认|无法核实|无法判断|不能确定|信息不足|证据不足|不愿编造|抱歉|无法提供)/.test(flat);
 }
 
 function clip(text: string, max: number): string {

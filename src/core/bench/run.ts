@@ -132,6 +132,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     finalReserveMs,
     // 跑分只考答案：关掉文件/链接/图片的交付物兜底，否则一句「链接」就会骗走一整轮
     deliverables: false,
+    // 「检索饱和，说清找到/没找到」那句是给交互找链接用的，跑分里会直接把模型推向放弃
+    saturationNudge: false,
     maxInputTokens: 80_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {
