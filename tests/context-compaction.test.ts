@@ -371,3 +371,175 @@ test("锚点超长、预算紧张时：goal 注入不会额外撑爆上下文", 
   const withoutInjection = prepared.messages.every((m) => !m.content.includes(GOAL_MARK));
   assert.ok(withoutInjection);
 });
+
+// ───────────────────────────────────────────────────────────────────────────
+// 骨架【已做过】：读过的文件路径清单
+// ───────────────────────────────────────────────────────────────────────────
+
+/** 追加一次「工具调用 + 结果」；content 用长文本以便稳定触发压缩。 */
+function appendCall(
+  session: Session,
+  id: string,
+  name: string,
+  args: Record<string, unknown>,
+  ok: boolean,
+  content = "正文".repeat(800),
+): void {
+  session.append({
+    type: "assistant.message",
+    text: "",
+    toolCalls: [{ id, name, arguments: JSON.stringify(args) }],
+  });
+  session.append({ type: "tool.result", callId: id, name, ok, content });
+}
+
+test("压缩后骨架列出读过的文件路径", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "依次读文件并总结", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "开始" });
+  appendCall(session, "r1", "read_file", { path: "src/core/session/index.ts" }, true);
+  appendCall(session, "r2", "read_file", { path: "src/core/session/types.ts" }, true);
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 1_200,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages);
+  assert.ok(skeleton, "应当触发压缩并注入骨架");
+  assert.match(skeleton!, /读过：/, "【已做过】要带读过清单");
+  assert.match(skeleton!, /src\/core\/session\/index\.ts/, "要列出具体路径");
+  assert.match(skeleton!, /read_file×2/, "计数行仍然保留");
+});
+
+test("同一文件读过多次，路径只列一次", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "反复读同一个文件", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "开始" });
+  appendCall(session, "r1", "read_file", { path: "src/a.ts" }, true);
+  appendCall(session, "r2", "read_file", { path: "src/a.ts" }, true);
+  appendCall(session, "r3", "read_file", { path: "src/a.ts" }, true);
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 1_200,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages)!;
+  const occurrences = skeleton.split("src/a.ts").length - 1;
+  assert.equal(occurrences, 1, `同一路径只能列一次，实际 ${occurrences} 次`);
+});
+
+test("文件很多时路径清单被截断，骨架总长不超上限", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "读 50 个文件", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "开始" });
+  for (let i = 1; i <= 50; i += 1) {
+    appendCall(session, `f${i}`, "read_file", { path: `src/file${String(i).padStart(2, "0")}.ts` }, true);
+  }
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 2_000,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages)!;
+  assert.ok(skeleton.length <= 1_200, `骨架超上限：${skeleton.length}`);
+  assert.match(skeleton, /仅列前 \d+ 个/, "超出时要有省略说明");
+  assert.match(skeleton, /共 50 个/, "要告诉模型总数");
+  const listed = skeleton.match(/读过：([^\n]*)/)?.[1] ?? "";
+  const itemCount = listed.split("、").length;
+  assert.ok(itemCount <= 6, `最多列 6 条，实际 ${itemCount}`);
+});
+
+test("路径清单不会挤掉【目标】【已确认】【卡点】", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "调研任务目标", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "开始" });
+  session.append({ type: "assistant.message", text: "已完成第一轮核对", toolCalls: [] });
+  for (let i = 1; i <= 12; i += 1) {
+    appendCall(session, `p${i}`, "read_file", { path: `src/mod${i}.ts` }, i !== 12);
+  }
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 2_000,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages)!;
+  assert.match(skeleton, /【目标】调研任务目标/);
+  assert.match(skeleton, /【已确认】/);
+  assert.match(skeleton, /【已做过】/);
+  assert.match(skeleton, /【卡点】/, "路径清单不能把【卡点】挤掉");
+  assert.ok(skeleton.length <= 1_200, `骨架超上限：${skeleton.length}`);
+});
+
+test("没有触发压缩时不产生骨架，也就没有路径清单", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "短会话", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "读一下" });
+  appendCall(session, "r1", "read_file", { path: "src/a.ts" }, true, "很短的内容");
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 200_000,
+    keepRecentMessages: 30,
+    foldToolResultChars: 3_000,
+  });
+
+  assert.equal(prepared.droppedMessages, 0);
+  assert.equal(skeletonOf(prepared.messages), undefined, "未压缩时不能凭空出现骨架");
+});
+
+test("write_file 的产物路径不进「读过」，计数行仍然保留", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "读写混合", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "开始" });
+  appendCall(session, "w1", "write_file", { path: "out/report.md", content: "x" }, true);
+  appendCall(session, "r1", "read_file", { path: "src/a.ts" }, true);
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 1_200,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages)!;
+  const readLine = skeleton.match(/读过：([^\n]*)/)?.[1] ?? "";
+  assert.match(readLine, /src\/a\.ts/);
+  assert.doesNotMatch(readLine, /out\/report\.md/, "写过的文件不能出现在「读过」里");
+  assert.match(skeleton, /write_file×1/, "计数行仍要统计 write_file");
+});
+
+test("只有失败的读取不列；失败后又成功过的路径要列一次", () => {
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "失败与重试", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: "开始" });
+  appendCall(session, "f1", "read_file", { path: "src/never.ts" }, false, "读取失败：ENOENT");
+  appendCall(session, "f2", "read_file", { path: "src/ok.ts" }, true);
+  appendCall(session, "f3", "read_file", { path: "src/retry.ts" }, false, "读取失败：超时");
+  appendCall(session, "f4", "read_file", { path: "src/retry.ts" }, true);
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 1_500,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages)!;
+  const readLine = skeleton.match(/读过：([^\n]*)/)?.[1] ?? "";
+  assert.match(readLine, /src\/ok\.ts/);
+  assert.match(readLine, /src\/retry\.ts/, "失败后成功过的路径要列");
+  assert.doesNotMatch(readLine, /src\/never\.ts/, "只有失败的路径不能列");
+  assert.equal(readLine.split("src/retry.ts").length - 1, 1, "重试路径只列一次");
+});

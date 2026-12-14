@@ -17,6 +17,13 @@ const SKELETON_MAX_CHARS = 1_200;
 const SKELETON_BUDGET_RATIO = 0.2;
 /** 预算小到这个程度就不塞骨架了：塞进去只会把真实内容挤掉。 */
 const SKELETON_MIN_CHARS = 200;
+/** 【已做过】整节上限：给足路径空间，又保证不挤掉【卡点】。 */
+const HISTORY_MAX_CHARS = 260;
+/** 计数行上限：工具种类多时不能把路径行挤没。 */
+const HISTORY_COUNTS_MAX_CHARS = 100;
+/** 路径清单：最多列几条、每条最长多少字符。 */
+const PATH_MAX_ITEMS = 6;
+const PATH_MAX_CHARS = 30;
 /**
  * 「丢组 → 重建摘要 → 再判断」的最大轮数。
  * 每轮必然丢至少一组（否则直接 break），组数是有限的，所以本来就会停；
@@ -86,6 +93,74 @@ function firstLine(text: string, max: number): string {
   return clipLine(line, max);
 }
 
+/** 从 tool_call 的参数里取 read_file 的 path；坏 JSON 直接跳过。 */
+function readPathOf(rawArguments: string): string {
+  try {
+    const parsed = JSON.parse(rawArguments) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "";
+    const path = (parsed as Record<string, unknown>).path;
+    return typeof path === "string" ? path.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 收集「成功读过」的文件路径（按首次出现顺序，已去重）。
+ *
+ * 只认 read_file：写文件不是"读过"，列进来会让模型以为读过自己写的内容。
+ * 只认成功的调用：失败的读取没有拿到内容，列出来是误导（失败信息在【卡点】段）。
+ * 同一路径失败过一次、后来成功过，仍算读过。
+ */
+export function collectReadPaths(events: readonly AgentEvent[]): string[] {
+  const pathOfCall = new Map<string, string>();
+  const order: string[] = [];
+  const succeeded = new Map<string, boolean>();
+
+  for (const event of events) {
+    if (event.type === "assistant.message") {
+      for (const call of event.toolCalls) {
+        if (call.name !== "read_file") continue;
+        const path = readPathOf(call.arguments);
+        if (!path) continue;
+        pathOfCall.set(call.id, path);
+        if (!succeeded.has(path)) {
+          succeeded.set(path, false);
+          order.push(path);
+        }
+        continue;
+      }
+    } else if (event.type === "tool.result" && event.ok) {
+      const path = pathOfCall.get(event.callId);
+      if (path) succeeded.set(path, true);
+    }
+  }
+
+  return order.filter((path) => succeeded.get(path) === true);
+}
+
+/** 把路径清单压成一行，按剩余预算动态截断（条数、单条长度、总长三重限制）。 */
+function renderPathLine(paths: readonly string[], budget: number): string {
+  const prefix = "读过：";
+  if (paths.length === 0 || budget <= prefix.length + 8) return "";
+
+  const shown: string[] = [];
+  let used = prefix.length;
+  for (const path of paths) {
+    if (shown.length >= PATH_MAX_ITEMS) break;
+    const item = clipLine(path, PATH_MAX_CHARS);
+    const cost = item.length + (shown.length > 0 ? 1 : 0); // 顿号
+    if (used + cost > budget - 12) break; // 给「共 N 个」后缀留余地
+    shown.push(item);
+    used += cost;
+  }
+  if (shown.length === 0) return "";
+
+  const suffix = paths.length > shown.length ? `（共 ${paths.length} 个，仅列前 ${shown.length} 个）` : "";
+  const line = `${prefix}${shown.join("、")}${suffix}`;
+  return line.length > budget ? `${line.slice(0, Math.max(0, budget - 1))}…` : line;
+}
+
 /**
  * 压缩发生时保留的「任务骨架」。
  *
@@ -130,12 +205,25 @@ function buildTaskSkeleton(
     sections.push(`【已确认】\n- ${confirmed.join("\n- ")}`);
   }
 
-  // 已做过：工具调用足迹（次数与成败），避免压缩后重复搜同一批东西
+  // 已做过：工具调用足迹（次数与成败）+ 读过的文件路径。
+  // 路径是关键：压缩后模型只有「read_file×56」的话，根本不知道自己读过哪些文件，
+  // 只能一遍遍重读。整节封顶，避免挤掉后面的【卡点】。
   const history = summarizeToolHistory(events).slice(0, 6);
   if (history.length > 0) {
-    sections.push(
-      `【已做过】${history.map((item) => `${item.name}×${item.calls}（成功${item.ok}/失败${item.failed}）`).join("；")}`,
+    const counts = history
+      .map((item) => `${item.name}×${item.calls}（成功${item.ok}/失败${item.failed}）`)
+      .join("；");
+    // clipLine 自己会在截断时补「…」，这里直接用它限长
+    const countsLine = clipLine(counts, HISTORY_COUNTS_MAX_CHARS);
+
+    let section = `【已做过】${countsLine}`;
+    const pathLine = renderPathLine(
+      collectReadPaths(events),
+      HISTORY_MAX_CHARS - section.length - 1, // 减去换行
     );
+    if (pathLine) section += `\n${pathLine}`;
+    if (section.length > HISTORY_MAX_CHARS) section = `${section.slice(0, HISTORY_MAX_CHARS - 1)}…`;
+    sections.push(section);
   }
 
   // 卡点：最近一次失败 + 未闭合调用
