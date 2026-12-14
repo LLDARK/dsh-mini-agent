@@ -218,12 +218,63 @@ const p8 = {
 const p2 = { id: "P2", name: "关键事实证据覆盖（仅报告）", supported: facts.filter((f) => f.supported).length, total: facts.length };
 
 // P9 分级
+// 抓取尝试次数（含重复 URL）与「搜索/抓取失衡」判定
+const fetchAttempts = sequence.filter((item) => item.name === "fetch_page" || item.name === "web_fetch").length;
+const starved = fetchAttempts === 0 ? searched > 0 : (searched >= 5 && fetchAttempts * 5 <= searched);
+
+// 同站失败：连续失败 ≥2 且之后没有再试 = 已熔断（机制正常工作，不是过程缺口）
+const hostAttempts = new Map();
+for (const item of sequence) {
+  if (item.name !== "fetch_page" && item.name !== "web_fetch") continue;
+  const host = hostOf(String(item.args.url ?? ""));
+  if (!host) continue;
+  const list = hostAttempts.get(host) ?? [];
+  list.push({ order: item.order, ok: item.ok });
+  hostAttempts.set(host, list);
+}
+const circuitOpen = [];
+const unreachable = [];
+for (const [host, attempts] of hostAttempts) {
+  const failures = attempts.filter((attempt) => !attempt.ok);
+  if (failures.length === 0) continue;
+  const secondFailOrder = failures[Math.min(1, failures.length - 1)].order;
+  const retriedAfter = attempts.some((attempt) => attempt.order > secondFailOrder);
+  if (failures.length >= 2 && !retriedAfter) circuitOpen.push(host);
+  else unreachable.push(host);
+}
+
+// 打回后是否已修正：最终答案没有未支持事实，且打回之后仍有工具动作
+const lastNudgeSeq = nudges.length > 0 ? nudges[nudges.length - 1].seq : null;
+const actionsAfterNudge =
+  lastNudgeSeq === null ? 0 : sequence.filter((item) => item.seq > lastNudgeSeq).length;
+const nudgeApplied = nudges.length > 0 && unsupported.length === 0 && actionsAfterNudge > 0;
+
+// 同类打回超过 1 次 = 叠加
+const nudgeKindCounts = {};
+for (const kind of nudgeKinds) nudgeKindCounts[kind] = (nudgeKindCounts[kind] ?? 0) + 1;
+const stacked = Object.values(nudgeKindCounts).some((count) => count > 1);
+
 const hardFails = [];
 if (factual && sequence.length === 0) hardFails.push("0 工具事实答案");
-if (p8.pass === false) hardFails.push("打回叠加");
-if (unsupported.length > 0 && !hasDisclaimer) hardFails.push(`关键事实 0 证据且无免责声明：${unsupported.map((f) => f.fact).join(",")}`);
+if (stacked) hardFails.push(`打回叠加：${Object.entries(nudgeKindCounts).filter(([, n]) => n > 1).map(([k, n]) => `${k}×${n}`).join(",")}`);
+if (unsupported.length > 0 && !hasDisclaimer && !nudgeApplied) {
+  hardFails.push(`关键事实 0 证据且无免责声明：${unsupported.map((f) => f.fact).join(",")}`);
+}
 
-const verdict = hardFails.length > 0 ? "hard_fail" : unsupported.length > 0 || nudges.length > 0 ? "known_gap" : "pass";
+const verdict =
+  hardFails.length > 0
+    ? "hard_fail"
+    : starved || unsupported.length > 0 || (searched > 0 && fetchAttempts === 0 && !hasDisclaimer)
+      ? "known_gap"
+      : "pass";
+
+const flags = {
+  nudge_applied: nudgeApplied,
+  host_circuit_open: circuitOpen.length > 0,
+  starved,
+  circuit_open_hosts: circuitOpen,
+  unreachable_hosts: unreachable,
+};
 
 // ── 输出 ────────────────────────────────────────────────────────────────────
 const report = {
@@ -232,6 +283,7 @@ const report = {
   answer,
   verdict,
   hardFails,
+  flags,
   metrics,
   checks: { P1: p1, P3: p3, P4: p4, P8: p8, P2: p2 },
   sequence: sequence.map((item) => ({
@@ -254,6 +306,7 @@ lines.push(`# 过程审计：${verdict.toUpperCase()}`);
 lines.push("");
 if (hardFails.length > 0) lines.push(`**硬失败**：${hardFails.join("；")}`);
 lines.push(`- 工具 ${metrics.toolCount}（搜索 ${metrics.searchCount} / 抓取 ${metrics.fetchCount}）｜候选 URL ${metrics.candidatesFound}｜打回 ${metrics.nudgeCount}${nudgeKinds.length ? `（${nudgeKinds.join(", ")}）` : ""}`);
+lines.push(`- 标记：nudge_applied=${flags.nudge_applied}｜host_circuit_open=${flags.host_circuit_open}${flags.circuit_open_hosts.length ? `（${flags.circuit_open_hosts.join(", ")}）` : ""}｜starved=${flags.starved}`);
 lines.push(`- P1 ${p1.pass ? "✅" : "❌"}｜P3 ${p3.pass ? "✅" : "❌"}｜P4 ${p4.pass ? "✅" : "❌"}｜P8 ${p8.pass ? "✅" : "❌"}`);
 lines.push(`- P2（仅报告）：${p2.supported}/${p2.total} 条关键事实有据${unsupported.length ? `；无据：${unsupported.map((f) => f.fact).join(", ")}` : ""}`);
 if (knownUnreachable.length > 0) lines.push(`- 已知不可达：${knownUnreachable.join(", ")}`);
