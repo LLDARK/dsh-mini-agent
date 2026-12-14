@@ -89,6 +89,9 @@ function extractFacts(rawText) {
 
 function factSupported(fact, evidence) {
   const probes = [fact, ...(ALIASES.get(fact) ?? []), ...conversions(fact)];
+  // 《周礼·考工记》这类复合书名：命中别名关键词或按「·」拆开都要能对上
+  for (const [key, aliases] of ALIASES) if (fact.includes(key)) probes.push(...aliases);
+  if (fact.includes("·")) probes.push(...fact.split("·"));
   return probes.some((probe) => probe && evidence.includes(probe));
 }
 
