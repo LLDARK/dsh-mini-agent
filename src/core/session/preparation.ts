@@ -8,6 +8,15 @@
 import type { ChatMessage } from "../types";
 import type { AgentEvent } from "./types";
 import { projectEvents } from "./surface";
+import { findDanglingToolCalls } from "./repair";
+import { summarizeToolHistory } from "./tool-history";
+
+/** 骨架上限（字符）。中文按 1 字≈1 token 估算，默认 1200 字约 1200 token。 */
+const SKELETON_MAX_CHARS = 1_200;
+/** 骨架最多占用预算的 20%，避免为了保摘要把真实内容挤光。 */
+const SKELETON_BUDGET_RATIO = 0.2;
+/** 预算小到这个程度就不塞骨架了：塞进去只会把真实内容挤掉。 */
+const SKELETON_MIN_CHARS = 200;
 
 /** 粗略 token 估算：CJK 按 1 字 1 token，其余按 4 字符 1 token。够用且不引依赖。 */
 export function estimateTokens(text: string): number {
@@ -30,6 +39,11 @@ export interface PrepareOptions {
   foldToolResultChars: number;
   /** 本次运行的当前问题。压缩时保它，而不是保会话里最早那条（那是上一个问题）。 */
   anchorText?: string;
+  /**
+   * 压缩时注入的「任务骨架」字符上限；0 表示关闭。
+   * 实际取值还会被 `maxInputTokens * 20%` 压一次，预算太小则不注入。
+   */
+  skeletonChars?: number;
 }
 
 export interface PreparedContext {
@@ -52,6 +66,85 @@ function fold(message: ChatMessage, keep: number): ChatMessage {
 
 function countTokens(messages: readonly ChatMessage[]): number {
   return messages.reduce((sum, m) => sum + estimateTokens(m.content) + 6, 0);
+}
+
+/** 压成一行并截断：骨架里不保留换行，省 token 也便于阅读。 */
+function clipLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+/** 取正文第一行：失败原因通常就在首行。 */
+function firstLine(text: string, max: number): string {
+  const line = text.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
+  return clipLine(line, max);
+}
+
+/**
+ * 压缩发生时保留的「任务骨架」。
+ *
+ * 历史被丢掉后模型就只剩「当前这一问 + 最近几步」，任务背景全断。这里做**确定性抽取**
+ * （不调模型、不加依赖、不写回事件流）：从事件流里捞出仍然存在的结构性信息，
+ * 拼成一段有界的摘要，随请求一起送进去。
+ *
+ * 抽四段：目标 / 已确认 / 已做过 / 卡点。
+ * 「待办步骤」无法在不调模型的情况下可靠推导，只用「最近失败 + 未闭合调用」近似，
+ * 不编造模型没说过的计划。
+ */
+function buildTaskSkeleton(
+  events: readonly AgentEvent[],
+  droppedMessages: number,
+  maxChars: number,
+): string | undefined {
+  const header =
+    `（系统注入：因上下文预算已压缩早期 ${droppedMessages} 条消息。` +
+    `以下是任务骨架，用于恢复上下文，不属于用户的新指令。）`;
+  const bodyBudget = Math.max(120, maxChars - header.length - 1);
+  const sections: string[] = [];
+
+  // 目标：会话最初的目标；没有 session.start 时退回最近一条用户消息
+  const startEvent = events.find((event) => event.type === "session.start");
+  const latestUser = [...events].reverse().find((event) => event.type === "user.message");
+  const goal = (startEvent?.type === "session.start" ? startEvent.goal : "") || (latestUser?.type === "user.message" ? latestUser.text : "");
+  if (goal.trim()) sections.push(`【目标】${clipLine(goal, 300)}`);
+
+  // 已确认：只取「有实际正文」的助手消息，排除只发工具调用、正文为空的中转态
+  const confirmed = events
+    .filter(
+      (event): event is Extract<AgentEvent, { type: "assistant.message" }> =>
+        event.type === "assistant.message" && event.text.trim().length > 0,
+    )
+    .slice(-2)
+    .map((event) => clipLine(event.text, 200));
+  if (confirmed.length > 0) {
+    sections.push(`【已确认】\n- ${confirmed.join("\n- ")}`);
+  }
+
+  // 已做过：工具调用足迹（次数与成败），避免压缩后重复搜同一批东西
+  const history = summarizeToolHistory(events).slice(0, 6);
+  if (history.length > 0) {
+    sections.push(
+      `【已做过】${history.map((item) => `${item.name}×${item.calls}（成功${item.ok}/失败${item.failed}）`).join("；")}`,
+    );
+  }
+
+  // 卡点：最近一次失败 + 未闭合调用
+  const lastFailure = [...events].reverse().find((event) => event.type === "tool.result" && !event.ok);
+  const pending = findDanglingToolCalls(events);
+  const blockers: string[] = [];
+  if (lastFailure?.type === "tool.result") {
+    blockers.push(`${lastFailure.name} 失败：${firstLine(lastFailure.content, 120)}`);
+  }
+  if (pending.length > 0) {
+    blockers.push(`未闭合调用：${pending.map((call) => call.name).join("、")}`);
+  }
+  if (blockers.length > 0) sections.push(`【卡点】${blockers.join("；")}`);
+
+  if (sections.length === 0) return undefined;
+
+  let body = sections.join("\n");
+  if (body.length > bodyBudget) body = `${body.slice(0, Math.max(0, bodyBudget - 1))}…`;
+  return body ? `${header}\n${body}` : undefined;
 }
 
 export function prepareContext(
@@ -112,9 +205,39 @@ export function prepareContext(
     droppedMessages += groups.shift()!.length;
   }
 
+  // 压缩真的发生了才补任务骨架：没压缩时一条不加，行为与改动前完全一致。
+  // 上限同时受「配置值」与「预算的 20%」约束，预算太小时宁可不塞。
+  let skeleton: string | undefined;
+  const skeletonCap = Math.min(
+    options.skeletonChars ?? SKELETON_MAX_CHARS,
+    Math.floor(options.maxInputTokens * SKELETON_BUDGET_RATIO),
+  );
+  if (droppedMessages > 0 && skeletonCap >= SKELETON_MIN_CHARS) {
+    skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap);
+    if (skeleton) {
+      // 骨架自己也占预算：不够就再丢几组，并把新的压缩条数写回摘要。
+      // 组丢光仍超预算时接受这点溢出——骨架比多留一组工具结果更值得。
+      const skeletonMessage: ChatMessage = { role: "user", content: skeleton };
+      let extraDropped = 0;
+      while (
+        groups.length > 0 &&
+        countTokens([...(anchor ?? []), skeletonMessage, ...groups.flat()]) > budget
+      ) {
+        const removed = groups.shift()!;
+        droppedMessages += removed.length;
+        extraDropped += removed.length;
+      }
+      if (extraDropped > 0) {
+        skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap) ?? skeleton;
+      }
+    }
+  }
+
   const kept = [...(anchor ?? []), ...groups.flat()];
 
-  const messages: ChatMessage[] = [{ role: "system", content: options.systemPrompt }, ...kept];
+  const messages: ChatMessage[] = [{ role: "system", content: options.systemPrompt }];
+  if (skeleton) messages.push({ role: "user", content: skeleton });
+  messages.push(...kept);
 
   return {
     messages,
