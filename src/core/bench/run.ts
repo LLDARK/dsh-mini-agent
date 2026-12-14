@@ -134,6 +134,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     deliverables: false,
     // 「检索饱和，说清找到/没找到」那句是给交互找链接用的，跑分里会直接把模型推向放弃
     saturationNudge: false,
+    // 跑分模式不允许交白卷：终稿若含「没找到/无法确定」，打回一次要求给出候选 + 最可能值
+    rejectGiveUp: true,
     maxInputTokens: 80_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {
