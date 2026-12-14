@@ -445,6 +445,17 @@ export class AgentLoop {
     const prepared = prepareContext(this.session.all, { systemPrompt, ...this.contextOptions, anchorText });
 
     if (prepared.droppedMessages > 0) {
+      // 压缩把工具结果丢出上下文后，「同参重读」就不再是原地打转——是合理的补读。
+      // 只遗忘结果确实不在上下文里的签名；结果还在的照旧受熔断约束。
+      const presentToolCalls = new Set(
+        prepared.messages
+          .filter((message) => message.role === "tool" && message.tool_call_id)
+          .map((message) => message.tool_call_id as string),
+      );
+      const forgotten = this.guard.forgetDropped(presentToolCalls);
+      if (forgotten > 0) {
+        this.log(`[loop] 压缩丢弃了 ${forgotten} 个工具结果，已解除对应的重复调用判定`);
+      }
       this.session.append({
         type: "context.compacted",
         dropped: prepared.droppedMessages,
@@ -466,9 +477,17 @@ export class AgentLoop {
 
   private async executeTool(call: ToolCall, files: WrittenFile[], signal?: AbortSignal): Promise<string> {
     if (this.guard.observe(call)) {
-      const content = `[loop-guard] 检测到重复调用：${call.name} 参数与上一轮完全相同，本次跳过。请换一种做法或直接给出结论。`;
+      // 拦截文案必须可操作：告诉它是第几次、为什么可能合理、以及不要靠换路径写法绕。
+      // 与 forgetDropped 的语义保持一致——「压缩后首次会放行」这句是有代码保证的。
+      const times = this.guard.countOf(call);
+      const content =
+        `[loop-guard] ${call.name} 已用相同参数调用 ${times} 次，本次跳过。` +
+        "如果这些结果因上下文压缩已不在上下文里，这是合理的重读（压缩后首次会放行）；" +
+        "若再次被拦，说明确实在原地打转。" +
+        "请不要再换路径写法（./、尾斜杠、改 max_chars）绕开拦截——那只会消耗轮次。" +
+        "拿不到原文时，基于已有信息给出结论，并明确说明缺哪些文件。";
       this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
-      this.log(`[tool] ${call.name} 重复调用，已拦截`);
+      this.log(`[tool] ${call.name} 同参第 ${times} 次调用，已拦截`);
       return content;
     }
 

@@ -54,16 +54,45 @@ function sortKeys(value: unknown): unknown {
 }
 
 export class LoopGuard {
-  private readonly seen = new Map<string, number>();
+  /** signature -> 累计次数 + 最近一次的 call id（后者用于「结果被压缩丢弃」时精确遗忘） */
+  private readonly seen = new Map<string, { count: number; callId: string }>();
 
   constructor(private readonly threshold = 2) {}
 
   /** 记录一次调用，返回它是否已构成重复循环。 */
   observe(call: ToolCall): boolean {
     const signature = signatureOf(call);
-    const count = (this.seen.get(signature) ?? 0) + 1;
-    this.seen.set(signature, count);
+    const count = (this.seen.get(signature)?.count ?? 0) + 1;
+    this.seen.set(signature, { count, callId: call.id });
     return count >= this.threshold;
+  }
+
+  /** 该签名当前累计的调用次数（含本次），拦截时用来告诉模型"第几次"。 */
+  countOf(call: ToolCall): number {
+    return this.seen.get(signatureOf(call))?.count ?? 0;
+  }
+
+  /**
+   * 遗忘「结果已不在上下文里」的签名。
+   *
+   * 语义是**删除整条计数（归零）**，不是"减 1"：被压缩丢掉的结果相当于没发生过，
+   * 之后同签名可以再调用 `threshold - 1` 次，第 `threshold` 次才重新熔断。
+   * 这样「压缩 → 重读」不会再被误判成原地打转，而真正的重复调用仍会在阈值处被拦。
+   *
+   * 边界：`presentCallIds` 为空集时会把所有签名清空（极小预算下所有工具结果都被丢，
+   * 任何重读都是合理的）。这是刻意接受的行为——那种场景下熔断本就无意义，
+   * 由 maxTurns 兜底；若强行不清，反而会重现"压缩后重读被拦"的死锁。
+   *
+   * @returns 被清除的签名数量
+   */
+  forgetDropped(presentCallIds: ReadonlySet<string>): number {
+    let removed = 0;
+    for (const [signature, entry] of this.seen) {
+      if (presentCallIds.has(entry.callId)) continue;
+      this.seen.delete(signature);
+      removed += 1;
+    }
+    return removed;
   }
 
   reset(): void {
