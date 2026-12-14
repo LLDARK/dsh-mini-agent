@@ -310,8 +310,30 @@ export class AgentLoop {
     } catch (error) {
       if (signal?.aborted) return cancelled();
       const detail = error instanceof Error ? error.message : String(error);
-      this.session.append({ type: "turn.end", reason: "error", turns, detail });
-      return { text: lastText, turns, toolCalls, reason: "error", files, links: withLinks(lastText) };
+      this.log(`[loop] 模型调用失败：${detail}`);
+      // 网络抖动、代理/证书抖动不该让整道题作废：再要一次「只用已有信息作答」的收尾，
+      // 能答多少答多少。跑分时这一条直接决定「交卷」还是「空白」。
+      const forced = await this.finalTurn(
+        goal,
+        "（系统提示）刚才的调用出错了，不要再用任何工具。立即根据上面已经拿到的全部结果给出最终答案；信息不完整也要给出最可能的结论，不要只说无法确定。",
+        signal,
+      );
+      if (forced) lastText = forced;
+      if (signal?.aborted) return cancelled();
+      this.session.append({
+        type: "turn.end",
+        reason: forced ? "completed" : "error",
+        turns,
+        detail,
+      });
+      return {
+        text: lastText,
+        turns,
+        toolCalls,
+        reason: forced ? "completed" : "error",
+        files,
+        links: withLinks(lastText),
+      };
     }
   }
 

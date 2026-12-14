@@ -55,7 +55,7 @@ export async function dumpDebug(options: DebugDumpOptions): Promise<string | und
       durationMs: Date.now() - options.startedAt,
       prompt: options.prompt,
       answer: options.answer,
-      toolCalls: calls,
+      calls,
       trace: options.tracePath,
       ...options.extra,
     };

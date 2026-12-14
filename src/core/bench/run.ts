@@ -105,7 +105,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     models: modelCandidates(options.args),
     // 事实题要稳定复现，温度压到最低；重试只给一次，避免在临近截止时把时间花在退避上
     temperature: 0.1,
-    maxRetries: 1,
+    // 平台代理偶尔会在握手/转发上抖一下，多重试一次比整题作废划算
+    maxRetries: 2,
     timeoutMs: MODEL_TIMEOUT_MS,
   });
 
