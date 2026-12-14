@@ -60,3 +60,10 @@ test("提示词随预算参数变化（防止模板失效）", () => {
   assert.match(text, /最多 7 轮/);
   assert.match(text, /不超过 9 次（已用 3 次）/);
 });
+test("中文单位统一简体，且不要求全局繁简转换", () => {
+  const text = prompt();
+  assert.match(text, /中文单位统一用简体输出/, "要有繁简规范");
+  assert.match(text, /万美元、亿元/, "给出具体例子");
+  assert.match(text, /数字保留原文精度/, "不得四舍五入");
+  assert.match(text, /不要做全局繁简转换/, "避免误伤专有名词");
+});
