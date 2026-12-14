@@ -136,6 +136,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     saturationNudge: false,
     // 跑分模式不允许交白卷：终稿若含「没找到/无法确定」，打回一次要求给出候选 + 最可能值
     rejectGiveUp: true,
+    // 零工具事实答案等于凭记忆作答：打回一次要求先检索（交互模式不启用）
+    toolFreeGuard: true,
     maxInputTokens: 80_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {

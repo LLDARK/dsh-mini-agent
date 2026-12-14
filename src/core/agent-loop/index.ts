@@ -54,6 +54,11 @@ export interface AgentLoopOptions {
   saturationNudge?: boolean;
   /** 模型交出「没找到 / 无法确定」这类放弃性答复时，不采纳，要求它改交最可能的答案。 */
   rejectGiveUp?: boolean;
+  /**
+   * 跑分专用：事实型答案却一次工具都没调用时，打回一次要求先核验。
+   * 交互模式下用户可能只是闲聊，不适用。
+   */
+  toolFreeGuard?: boolean;
   log?: (line: string) => void;
   sessionDir?: string;
 }
@@ -121,6 +126,7 @@ export class AgentLoop {
   private readonly deliverables: boolean;
   private readonly saturationNudge: boolean;
   private readonly rejectGiveUp: boolean;
+  private readonly toolFreeGuard: boolean;
   /** 单个站点连续失败次数：用于在失败结果里提示「别再换路径重试」。 */
   private readonly hostFailures = new Map<string, number>();
   /** 日志回调抛异常被吞掉的次数。观测用：兜底行为不变，但不再完全静默。 */
@@ -142,6 +148,7 @@ export class AgentLoop {
     this.deliverables = options.deliverables !== false;
     this.saturationNudge = options.saturationNudge !== false;
     this.rejectGiveUp = options.rejectGiveUp === true;
+    this.toolFreeGuard = options.toolFreeGuard === true;
     this.buildPrompt =
       options.systemPrompt ??
       ((context) =>
@@ -205,6 +212,8 @@ export class AgentLoop {
     let unverifiedNudgeSent = false;
     /** 专名核验只打回一次。 */
     let entityNudgeSent = false;
+    /** 零工具事实答案只打回一次。 */
+    let toolFreeNudgeSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -268,6 +277,25 @@ export class AgentLoop {
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
+          // 零工具事实答案：一次检索都没做却给出事实结论，等于凭记忆作答。
+          // 打回一次要求先核验；第二次仍然零工具就放行，但标注「未经检索」。
+          if (
+            this.toolFreeGuard &&
+            toolCalls === 0 &&
+            !toolFreeNudgeSent &&
+            reply.text.trim().length > 0 &&
+            looksLikeFactualAnswer(reply.text)
+          ) {
+            toolFreeNudgeSent = true;
+            this.session.append({
+              type: "user.message",
+              text:
+                "（系统提示）你本次没有调用任何检索工具，不能直接凭记忆给出事实答案。" +
+                "请至少调用 1 次 web_search 或 fetch_page 核验关键实体/数字后再收尾，不得直接重复原答案。",
+            });
+            this.log("[loop] 零工具事实答案，已要求先检索核验");
+            continue;
+          }
           // 跑分模式：不接受「没找到 / 无法确定」这种放弃性答复——那等于主动弃题。
           // 退回一轮，要求它把已经查到的证据里最可能的答案写出来。
           if (this.rejectGiveUp && gaveUps < 1 && isGiveUpAnswer(reply.text)) {
@@ -336,7 +364,12 @@ export class AgentLoop {
             continue;
           }
           this.session.append({ type: "turn.end", reason: "completed", turns });
-          return { text: reply.text, turns, toolCalls, reason: "completed", files, links: withLinks(reply.text) };
+          // 第二次仍然零工具：放行，但必须让答案带上「未经检索」的事实标注。
+          const finalText =
+            this.toolFreeGuard && toolFreeNudgeSent && toolCalls === 0
+              ? `${reply.text}\n（未经检索）`
+              : reply.text;
+          return { text: finalText, turns, toolCalls, reason: "completed", files, links: withLinks(finalText) };
         }
 
         for (const call of reply.toolCalls) {
@@ -1033,6 +1066,19 @@ export function extractAnswerEntities(answer: string): string[] {
 /** 答案里出现过、但本次 run 的工具结果里一次都没出现的专名。 */
 export function findUnsupportedEntities(answer: string, evidence: string): string[] {
   return extractAnswerEntities(answer).filter((token) => !evidence.includes(token));
+}
+
+/** 答案是否像「事实型结论」：含书名号、拉丁专名、三位以上数字或引号原话。纯算式/纯数字不算。 */
+export function looksLikeFactualAnswer(answer: string): boolean {
+  const body = answer.trim();
+  if (!body) return false;
+  if (/《[^》]{2,}/.test(body)) return true; // 书名号是强信号，短答案也算
+  if (body.length < 8) return false;
+  if (/^[\s\d+\-*/=().,%^]+$/.test(body)) return false; // 纯算式/纯数字
+  if (/[A-Za-z][A-Za-z0-9.-]{2,}/.test(body)) return true;
+  if (/\d[\d,.]{2,}/.test(body)) return true;
+  if (/[「『"“][^」』"”]{4,}/.test(body)) return true;
+  return false;
 }
 
 /** 从工具参数里取 URL 的 host；不是网络请求类调用返回空串。 */
