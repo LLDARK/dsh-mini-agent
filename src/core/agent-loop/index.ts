@@ -192,9 +192,9 @@ export class AgentLoop {
 
     // 取消时统一从这里收尾：补齐可能悬空的工具结果，落一条 cancelled 事件，再干净返回。
     const cancelled = (): RunResult => {
-      this.closeCancelledCalls();
+      this.closePendingCalls("cancelled", "用户中断，未返回结果");
       this.session.append({ type: "turn.end", reason: "cancelled", turns });
-      this.log("[loop] 当前回合已取消");
+      this.safeLog("[loop] 当前回合已取消");
       return { text: lastText, turns, toolCalls, reason: "cancelled", files, links: [] };
     };
 
@@ -287,7 +287,15 @@ export class AgentLoop {
             this.log(`[tool] ${call.name} 超出调用预算，已拦截`);
             continue;
           }
-          const content = await this.executeTool(call, files, signal);
+          let content: string;
+          try {
+            content = await this.executeTool(call, files, signal);
+          } catch (error) {
+            // 工具执行期间逃逸出来的异常（日志回调、会话写入、工具实现本身等）：
+            // 必须就地补一条失败 result，否则这条 call 就成了孤儿，
+            // 回放时会被严格提供商拒绝，宽松提供商则会让模型虚构工具结果。
+            content = this.failCall(call, error);
+          }
           counts.set(call.name, used + 1);
           toolCalls += 1;
           if (SEARCH_TOOLS.has(call.name)) {
@@ -295,6 +303,10 @@ export class AgentLoop {
             dryRetrievals = collectNewUrls(content, seenUrls) > 0 ? 0 : dryRetrievals + 1;
           }
         }
+
+        // 不变式：本轮写入的每条 tool_call 都必须有对应 result。
+        // 正常路径走到这里是空操作；留着是为了任何将来新增的 continue/return 分支都不会漏写。
+        this.closePendingCalls("incomplete", "本轮工具调用未全部返回");
 
         // 工具执行期间被中断：本轮的调用结果已经补齐，直接结束，不再进入下一轮模型请求。
         if (signal?.aborted) return cancelled();
@@ -313,6 +325,8 @@ export class AgentLoop {
       }
 
       this.log(`[loop] 达到最大轮数 ${this.maxTurns}，停止`);
+      // 收尾前再确认一次：进入 finalTurn 之前事件流必须是合法上下文。
+      this.closePendingCalls("incomplete", "轮数用尽时仍未返回结果");
 
       // 轮数全花在调工具上时，模型可能一个字都没留下。补一次「不许用工具」的收尾，
       // 免得用户只看到空白或"模型未给出文字结论"。
@@ -333,7 +347,11 @@ export class AgentLoop {
     } catch (error) {
       if (signal?.aborted) return cancelled();
       const detail = error instanceof Error ? error.message : String(error);
-      this.log(`[loop] 模型调用失败：${detail}`);
+      // 关键：进入收尾之前先把悬空调用补齐。
+      // finalTurn 会立刻把事件流投影成请求，若还留着「有 call 无 result」，
+      // 严格提供商直接 400，连兜底答案都拿不到。
+      this.closePendingCalls("error", detail);
+      this.safeLog(`[loop] 模型调用失败：${detail}`);
       // 网络抖动、代理/证书抖动不该让整道题作废：再要一次「只用已有信息作答」的收尾，
       // 能答多少答多少。跑分时这一条直接决定「交卷」还是「空白」。
       const forced = await this.finalTurn(
@@ -471,19 +489,92 @@ export class AgentLoop {
 
   /** 中断后不再执行剩余调用，但必须补一条 tool.result，保证 callId 成对闭合。 */
   private appendCancelledCall(call: ToolCall, detail: string): void {
+    if (this.hasResult(call.id)) return;
     const content = `[cancelled] 工具 ${call.name} 已取消：${detail}。不要依赖它的结果。`;
-    this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
-    this.log(`[tool] ${call.name} 已取消（${detail}）`);
+    try {
+      this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
+    } catch (error) {
+      this.safeLog(`[tool] 记录取消结果失败：${describeError(error)}`);
+    }
+    this.safeLog(`[tool] ${call.name} 已取消（${detail}）`);
   }
 
-  /** 兜底：异常/中断路径上如果仍有悬空调用，补明确的取消结果而不是留到下一轮 repair。 */
-  private closeCancelledCalls(): void {
-    for (const draft of buildRepairDrafts(this.session.all)) {
-      this.session.append({
-        ...draft,
-        content: `[cancelled] 工具 ${draft.name} 在中断时未返回结果，已按取消处理。`,
-      });
+  /**
+   * 统一兜底：把「已写入 tool_call 但没有 result」的调用一次性补齐成**失败**结果。
+   *
+   * 为什么放在这一层：call 的写入点在 run() 里，任何执行期异常、取消、超时都可能
+   * 让后面的 result 写不进去。与其在图里每个分支各写一遍，不如在边界收口一次。
+   *
+   * 幂等性：draft 每次都从**当前**事件流重算（repair.ts 的 findDanglingToolCalls），
+   * 已经补过的调用不再出现在 draft 里，所以重复调用不会写出第二个 result。
+   */
+  private closePendingCalls(label: "cancelled" | "error" | "incomplete", reason: string): void {
+    const drafts = buildRepairDrafts(this.session.all);
+    if (drafts.length === 0) return;
+
+    const time = new Date().toISOString();
+    for (const draft of drafts) {
+      // 双保险：draft 是重算出来的，但写之前再确认一次，避免并发/重复调用写出第二条
+      if (this.hasResult(draft.callId)) continue;
+      try {
+        this.session.append({
+          type: "tool.result",
+          callId: draft.callId,
+          name: draft.name,
+          ok: false,
+          content:
+            `[${label}] 工具 ${draft.name} 未产生结果：${reason}` +
+            `（call_id=${draft.callId}，time=${time}）。该调用按失败处理，不要依赖它的结果。`,
+        });
+      } catch (error) {
+        // 连事件都写不进去（磁盘只读/配额满）就只剩日志可留，不能让兜底本身把循环掀翻
+        this.safeLog(`[${label}] 补齐 ${draft.callId}（${draft.name}）失败：${describeError(error)}`);
+        continue;
+      }
+      this.safeLog(`[${label}] 补齐悬空工具结果 ${draft.callId}（${draft.name}）`);
     }
+  }
+
+  /** 单次调用级兜底：把执行期异常转成一条失败 result 并返回给模型。 */
+  private failCall(call: ToolCall, error: unknown): string {
+    const detail = describeError(error);
+    const content =
+      `[tool-error] 工具 ${call.name} 执行异常：${detail}` +
+      `（call_id=${call.id}，time=${new Date().toISOString()}）。该调用按失败处理，可以换一种做法重试。`;
+    if (!this.hasResult(call.id)) {
+      try {
+        this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
+      } catch (appendError) {
+        this.safeLog(`[tool] 记录失败结果时出错：${describeError(appendError)}`);
+      }
+    }
+    this.safeLog(`[tool] ← ${call.name} failed（执行异常）`);
+    return content;
+  }
+
+  /** 该 callId 是否已经有 tool.result。用于失败兜底的幂等判断。 */
+  private hasResult(callId: string): boolean {
+    return this.session.filter("tool.result").some((event) => event.callId === callId);
+  }
+
+  /** 日志回调由外部注入，它抛错不能影响事件流完整性。 */
+  private safeLog(line: string): void {
+    try {
+      this.log(line);
+    } catch {
+      // 忽略：日志是辅助信息，事件流才是事实
+    }
+  }
+}
+
+/** 把任意抛出物整理成「类型 + 消息」，写进 result 供排查与关联。 */
+function describeError(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
   }
 }
 
