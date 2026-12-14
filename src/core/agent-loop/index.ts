@@ -1039,23 +1039,51 @@ export function mergeCandidates(
 const ENTITY_PREFIX = /(?:在|毕业于|就读于|来自|位于|就职于|任职于)/;
 /** 答案里出现 URL 时，拉丁词会被拆出一堆无意义片段，这些要跳过。 */
 const LATIN_NOISE = new Set(["http", "https", "www", "html", "com", "org", "cn", "net"]);
+/**
+ * 学位、来源、元信息类通用词：不是专名，不能拿去证据里核验。
+ * 误把它们当专名会把模型从正确方向推开（Q5 的「（学士）」就是这样被误伤的）。
+ */
+const ENTITY_STOPWORDS = new Set([
+  "学士", "本科", "硕士", "博士", "研究生", "大学", "学院", "毕业", "学历", "学位",
+  "来源", "二手", "未核实", "出国", "留学",
+  "仅二手", "未见一手", "确认", "据", "报道", "新闻", "视频", "博主", "资料",
+  "百科", "信息", "简介", "毕业证", "学位证", "英文", "中文",
+  "截至", "截止", "目前", "当时", "其中", "以及", "根据", "同时", "此外", "另外", "以上", "以下",
+]);
+
+/** 括号里常混着解释性短语（「已核对新闻稿原文」「上市开支」），这些不是专名。 */
+const META_PHRASE = /核对|原文|新闻|来源|说明|依据|报道|确认|认为|表示|开支|简介|资料|信息|统计|口径|备注|参见|链接|毕业|学历|学位|仅|未见/;
+
+/** 括号/引号里的内容按分隔符切开后再逐个判定，避免把「学士」这类词当成专名。 */
+function splitEntityPieces(inner: string): string[] {
+  return inner
+    .split(/[；;，,、/|·\s]+/u)
+    .map((piece) => piece.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+|[^\u4e00-\u9fa5A-Za-z0-9]+$/gu, "").trim())
+    .filter((piece) => piece.length > 0);
+}
 
 /**
  * 从最终答案里抽「像专名」的词。
  *
  * 刻意只认三种位置，宁可漏也不误伤：
  *   1) 实体位置（在/毕业于/来自/位于…之后的 2–6 字中文）
- *   2) 引号或括号里的中文名词
+ *   2) 引号或括号里的中文名词（先按分隔符切开，再逐词过滤停用词）
  *   3) ≥3 字符的拉丁词/缩写
- * 这样「列入年份」「万美元」这类通用搭配不会被当成专名。
+ * 这样「列入年份」「万美元」「学士」这类通用词不会被当成专名。
  */
 export function extractAnswerEntities(answer: string): string[] {
   const found = new Set<string>();
   for (const match of answer.matchAll(/(?:在|毕业于|就读于|来自|位于|就职于|任职于)([\u4e00-\u9fa5]{2,6})/g)) {
     const token = match[1]!.replace(/(?:读大学|读书|大学|工作|毕业|学习|生活)$/u, "");
-    if (token.length >= 2) found.add(token);
+    if (token.length >= 2 && !ENTITY_STOPWORDS.has(token)) found.add(token);
   }
-  for (const match of answer.matchAll(/[「『（(]([\u4e00-\u9fa5]{2,8})[」』）)]/g)) found.add(match[1]!);
+  for (const match of answer.matchAll(/[「『（(]([^」』）)]{2,40})[」』）)]/g)) {
+    for (const token of splitEntityPieces(match[1]!)) {
+      if (ENTITY_STOPWORDS.has(token)) continue;
+      if (META_PHRASE.test(token)) continue;
+      if (/^[\u4e00-\u9fa5]{2,6}$/u.test(token)) found.add(token);
+    }
+  }
   for (const match of answer.matchAll(/\b[A-Za-z][A-Za-z0-9.-]{2,}\b/g)) {
     const token = match[0];
     if (!LATIN_NOISE.has(token.toLowerCase())) found.add(token);
