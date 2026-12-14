@@ -1,0 +1,62 @@
+/**
+ * bench 提示词的契约测试。
+ *
+ * 提示词本身就是策略实现，改动容易悄悄失效（规则被删、措辞被改写），
+ * 这里把「必须存在的规则」钉死，防止回退。
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { buildBenchPrompt } from "../src/core/bench/prompt";
+
+function prompt(): string {
+  return buildBenchPrompt({
+    workspace: "/w",
+    tools: [],
+    maxTurns: 12,
+    model: "test-model",
+    searchBudget: 16,
+  });
+}
+
+test("人物属性题：一手/二手定义写清楚", () => {
+  const text = prompt();
+  assert.match(text, /## 人物属性题/, "应有独立小节");
+  assert.match(text, /一手：本人主页、本人实名社交账号/, "一手要写明具体形态");
+  assert.match(text, /二手：百度百科、百度知道、知乎回答/, "二手要写明具体形态");
+  assert.match(text, /播客、YouTube/, "播客/YouTube 的归类必须写明");
+  assert.match(text, /本人出镜时才算一手/, "播客/YouTube 只有确认本人出镜才算一手");
+});
+
+test("人物属性题：冲突与仅二手时的输出格式写死", () => {
+  const text = prompt();
+  assert.match(text, /冲突时一手优先/, "冲突处理要明确");
+  assert.match(text, /仅二手来源，未见一手确认/, "只有二手时必须标注来源等级");
+  assert.match(text, /不得写成确定结论/, "不能把二手写成确定结论");
+});
+
+test("人物属性题：关键词保留与反确认偏误", () => {
+  const text = prompt();
+  assert.match(text, /学士、本科、硕士、博士/, "答案必须保留学位关键词");
+  assert.match(text, /禁止确认偏误/, "要显式禁止确认偏误");
+  assert.match(text, /不得再搜/, "冲突后不得朝单一方向自证");
+});
+
+test("自检清单包含人物题来源等级检查", () => {
+  const text = prompt();
+  assert.match(text, /人物题：学位\/学历关键词/, "自检要覆盖人物题");
+  assert.match(text, /仅二手/, "自检要提醒标注来源等级");
+});
+
+test("提示词随预算参数变化（防止模板失效）", () => {
+  const text = buildBenchPrompt({
+    workspace: "/w",
+    tools: [],
+    maxTurns: 7,
+    model: "m",
+    searchBudget: 9,
+    searchesUsed: 3,
+  });
+  assert.match(text, /最多 7 轮/);
+  assert.match(text, /不超过 9 次（已用 3 次）/);
+});
