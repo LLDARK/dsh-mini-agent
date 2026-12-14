@@ -105,7 +105,11 @@ export async function collectImageAttachments(
       await writeFile(local, buffer);
 
       if (!isImage) {
-        notes.push(`附件 ${index} 已保存为 ${local}（${contentType || extension}），需要时用 read_file 读取。`);
+        // PDF 用 read_file 只会读到二进制，必须提示模型回到原链接用文档抽取
+        const advice = extension === "pdf"
+          ? "这是 PDF，请用 fetch_page 打开它（会自动抽取正文，max_chars 可调到 6000）"
+          : "需要时用 read_file 读取";
+        notes.push(`附件 ${index} 已下载（${contentType || extension}），${advice}：${local}`);
         continue;
       }
       const mime = contentType.toLowerCase().startsWith("image/") ? contentType.split(";")[0] : `image/${extension === "jpg" ? "jpeg" : extension}`;

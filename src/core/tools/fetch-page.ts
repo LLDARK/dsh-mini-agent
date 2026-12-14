@@ -155,16 +155,73 @@ export function extractImageUrls(html: string, baseUrl: string, limit = MAX_IMAG
   return urls.slice(0, limit);
 }
 
+const TAVILY_EXTRACT_URL = "https://api.tavily.com/extract";
+
+/**
+ * 用 Tavily 的抽取接口读「读不了的东西」。
+ *
+ * 直接 fetch 有两个死穴：PDF 只能拿到二进制，知乎/微博这类站点直接 403。
+ * Tavily 在服务端渲染后再取正文，这两种情况都能救回来，而且是**搜索**服务，
+ * 不涉及第三方大模型调用。
+ */
+async function extractWithTavily(
+  url: string,
+  signal: AbortSignal,
+): Promise<{ text: string; title: string } | undefined> {
+  const apiKey = process.env.TAVILY_API_KEY ?? "";
+  if (!apiKey) return undefined;
+  try {
+    const response = await fetch(TAVILY_EXTRACT_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ api_key: apiKey, urls: [url], extract_depth: "advanced", include_images: false }),
+      signal,
+    });
+    if (!response.ok) return undefined;
+    const data = (await response.json()) as {
+      results?: Array<{ url?: string; raw_content?: string; title?: string }>;
+    };
+    const hit = data.results?.[0];
+    const text = String(hit?.raw_content ?? "").trim();
+    if (!text) return undefined;
+    return { text, title: String(hit?.title ?? "") };
+  } catch {
+    return undefined;
+  }
+}
+
+function looksLikePdf(url: string): boolean {
+  return /\.pdf(?:[?#]|$)/i.test(url);
+}
+
+function renderDocument(
+  url: string,
+  title: string,
+  text: string,
+  maxChars: number,
+  engine: string,
+): string {
+  const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n…（正文已截断，共 ${text.length} 字符）` : text;
+  return [
+    `URL: ${url}`,
+    `TITLE: ${title || "(无标题)"}`,
+    `CHARS: ${text.length}`,
+    `ENGINE: ${engine}`,
+    "---",
+    clipped,
+  ].join("\n");
+}
+
 export const fetchPageTool: Tool = {
   schema: {
     name: "fetch_page",
     description:
-      "抓取一个 http/https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。找原图、图片链接时优先用它打开原始文章。",
+      "抓取一个 http/https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。PDF 和被反爬拦截的页面会自动改用文档抽取。找原图、图片链接、读财报公告时都用它。",
     parameters: {
       type: "object",
       properties: {
         url: { type: "string", description: "完整 URL，必须带 http:// 或 https://" },
-        max_chars: { type: "number", description: "正文最多返回多少字符，默认 3000" },
+        max_chars: { type: "number", description: "正文最多返回多少字符，默认 3000；读财报/长文可调到 6000" },
         include_images: {
           type: "boolean",
           description: "是否附带页面图片直链，默认 true；只要正文时设为 false。",
@@ -186,6 +243,19 @@ export const fetchPageTool: Tool = {
     // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 20 秒本地兜底。
     const signal = ctx.signal ?? AbortSignal.timeout(20_000);
 
+    // PDF：硬抓只能得到二进制，直接走抽取
+    if (looksLikePdf(url.toString())) {
+      const doc = await extractWithTavily(url.toString(), signal);
+      if (doc) {
+        return {
+          ok: true,
+          content: renderDocument(url.toString(), doc.title, doc.text, maxChars, "tavily-extract"),
+          meta: { chars: doc.text.length, engine: "tavily-extract", url: url.toString() },
+        };
+      }
+      return { ok: false, content: `PDF 抽取失败：${url.toString()}（未配置 TAVILY_API_KEY 或服务不可用）` };
+    }
+
     const response = await fetch(url, {
       redirect: "follow",
       signal,
@@ -195,6 +265,20 @@ export const fetchPageTool: Tool = {
     const buffer = Buffer.from(await response.arrayBuffer());
     const html = buffer.subarray(0, MAX_BYTES).toString("utf8");
     const { title, text } = htmlToText(html);
+
+    // 被反爬拦住（403/401）或正文短得明显不正常时，换抽取接口再试一次
+    const blocked = response.status === 401 || response.status === 403 || response.status === 429;
+    if (!signal.aborted && (blocked || text.length < 300)) {
+      const doc = await extractWithTavily(url.toString(), signal);
+      if (doc && doc.text.length > text.length) {
+        return {
+          ok: true,
+          content: renderDocument(response.url || url.toString(), doc.title || title, doc.text, maxChars, "tavily-extract"),
+          meta: { status: response.status, chars: doc.text.length, engine: "tavily-extract", url: url.toString() },
+        };
+      }
+    }
+
     const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n…（正文已截断）` : text;
     const images = includeImages ? extractImageUrls(html, response.url) : [];
     const imageLines = includeImages
