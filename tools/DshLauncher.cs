@@ -15,6 +15,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 internal static class DshLauncher
 {
@@ -85,33 +86,25 @@ internal static class DshLauncher
             using (Process child = new Process())
             {
                 child.StartInfo = info;
-                var stdout = new StringBuilder();
-                var stderr = new StringBuilder();
-                child.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
-                {
-                    if (e.Data == null) return;
-                    lock (stdout) { if (stdout.Length < LOG_LIMIT) stdout.AppendLine(e.Data); }
-                };
-                child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
-                {
-                    if (e.Data == null) return;
-                    lock (stderr) { if (stderr.Length < LOG_LIMIT) stderr.AppendLine(e.Data); }
-                };
-
                 child.Start();
-                child.BeginOutputReadLine();
-                child.BeginErrorReadLine();
+
+                // 关键：字节级透传。
+                // 不能把子进程输出读成字符串再用 Console.Out 写回去——.NET 会按控制台的
+                // 默认代码页（中文系统是 GBK）重新编码，UTF-8 的中文就变成了非法字节，
+                // 平台直接判「stdout 必须使用 UTF-8」。这里直接把字节搬运到自己的标准流，
+                // 同时留一份副本进日志（只用于排查）。
+                var outBuffer = new MemoryStream();
+                var errBuffer = new MemoryStream();
+                var copyOut = CopyTee(child.StandardOutput.BaseStream, Console.OpenStandardOutput(), outBuffer);
+                var copyErr = CopyTee(child.StandardError.BaseStream, Console.OpenStandardError(), errBuffer);
                 child.WaitForExit();
+                Task.WaitAll(copyOut, copyErr);
 
-                string outText = stdout.ToString();
-                string errText = stderr.ToString();
-
-                // 原样把子进程的输出转发出去：Runner 只认 stdout 里的结果块
-                if (outText.Length > 0) Console.Out.Write(outText);
-                if (errText.Length > 0) Console.Error.Write(errText);
+                string outText = Encoding.UTF8.GetString(outBuffer.ToArray());
+                string errText = Encoding.UTF8.GetString(errBuffer.ToArray());
 
                 Log(logPath, "exit=" + child.ExitCode);
-                Log(logPath, "--- stdout (" + outText.Length + " chars) ---\n" + Tail(outText, 4000));
+                Log(logPath, "--- stdout (" + outBuffer.Length + " bytes) ---\n" + Tail(outText, 4000));
                 Log(logPath, "--- stderr (" + errText.Length + " chars) ---\n" + Tail(errText, 4000));
                 return child.ExitCode;
             }
@@ -122,6 +115,34 @@ internal static class DshLauncher
             Console.Error.WriteLine("[dsh] 启动失败：" + error.Message);
             return 1;
         }
+    }
+
+    /// <summary>
+    /// 把 source 的字节原样搬运到 target，同时截取一份副本供日志使用。
+    /// 全程不经过字符编码转换——这是 stdout 保持 UTF-8 的关键。
+    /// </summary>
+    private static Task CopyTee(Stream source, Stream target, MemoryStream mirror)
+    {
+        return Task.Run(delegate
+        {
+            byte[] buffer = new byte[8192];
+            try
+            {
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    target.Write(buffer, 0, read);
+                    target.Flush();
+                    long room = LOG_LIMIT - mirror.Length;
+                    if (room > 0) mirror.Write(buffer, 0, read < room ? read : (int)room);
+                }
+                target.Flush();
+            }
+            catch (Exception)
+            {
+                // 下游管道提前关闭时不再重试；已写入的内容仍然有效
+            }
+        });
     }
 
     private static string FindNode(string root, string logPath)

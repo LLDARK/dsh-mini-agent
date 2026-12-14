@@ -78,6 +78,10 @@ try {
 
   check(exitCode === 0, `退出码为 0（实际 ${exitCode}）`);
   check(!/selftest-key/.test(stdout + stderr), "输出与日志里没有临时凭据");
+  // 平台要求 stdout 是 UTF-8。启动器若用控制台代码页重新编码，中文会变成非法字节，
+  // Node 解码时会出现替换字符 U+FFFD —— 这类问题必须在本地就拦住。
+  check(!stdout.includes("\uFFFD"), "stdout 是合法 UTF-8（没有替换字符）");
+  check(!stderr.includes("\uFFFD"), "stderr 是合法 UTF-8（没有替换字符）");
 
   const blocks = [...stdout.matchAll(/<hb_result>([\s\S]*?)<\/hb_result>/g)];
   check(blocks.length === 1, `stdout 里恰好一个结果块（实际 ${blocks.length}）`);
@@ -96,6 +100,7 @@ try {
     const keys = Object.keys(result).sort().join(",");
     check(keys === "answer,outputs,trace", `字段恰为 answer/outputs/trace（实际 ${keys}）`);
     check(typeof result.answer === "string" && result.answer.trim().length > 0, "answer 是非空字符串");
+    check(result.answer === "19 与 23 的和是 42。", `中文答案原样保留（实际 "${result.answer}"）`);
     check(Array.isArray(result.outputs), "outputs 是数组");
     check(typeof result.trace === "string" && result.trace.length > 0, "trace 是绝对路径字符串");
 
