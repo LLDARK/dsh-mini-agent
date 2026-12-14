@@ -7,6 +7,7 @@
  * 循环里不保存任何对话状态，所有状态都在 Session 的事件流里，所以随时可以中断重放。
  */
 import type { LlmProvider, ToolCall, ToolSchema } from "../types";
+import type { AgentEvent } from "../session/types";
 import { prepareContext, type PrepareOptions } from "../session/preparation";
 import { buildRepairDrafts } from "../session/repair";
 import { LoopGuard } from "../session/tool-history";
@@ -202,6 +203,8 @@ export class AgentLoop {
     let fetchNudgeSent = false;
     let convergeSent = false;
     let unverifiedNudgeSent = false;
+    /** 专名核验只打回一次。 */
+    let entityNudgeSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -301,6 +304,28 @@ export class AgentLoop {
             });
             this.log("[loop] 收尾未抓取任何页面，已要求核验或标注二手");
             continue;
+          }
+          // 专名核验：答案里写了具体学校/机构/地名，但本次检索与抓取的内容里从没出现过，
+          // 多半是参数记忆补出来的。打回一次，要求核验或改成「未核实」。
+          if (!entityNudgeSent && reply.text.trim().length >= 8) {
+            const evidence = this.session.all
+              .filter((event): event is Extract<AgentEvent, { type: "tool.result" }> => event.type === "tool.result")
+              .map((event) => event.content)
+              .join("\n");
+            if (evidence.length > 0) {
+              const unsupported = findUnsupportedEntities(reply.text, evidence);
+              if (unsupported.length > 0) {
+                entityNudgeSent = true;
+                this.session.append({
+                  type: "user.message",
+                  text:
+                    `（系统提示）答案里的「${unsupported[0]}」在本次检索/抓取的内容里从未出现过。` +
+                    "要么重抓来源核验，要么把它删掉或改成「未核实」。",
+                });
+                this.log(`[loop] 答案含未见于证据的专名：${unsupported[0]}，已打回`);
+                continue;
+              }
+            }
           }
           const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
           if (missing.length > 0 && !nudged) {
@@ -975,6 +1000,39 @@ export function mergeCandidates(
     if (!merged.includes(url)) merged.push(url);
   }
   return merged;
+}
+
+/** 实体位置的前缀词：这些词后面跟的通常是具体专名。 */
+const ENTITY_PREFIX = /(?:在|毕业于|就读于|来自|位于|就职于|任职于)/;
+/** 答案里出现 URL 时，拉丁词会被拆出一堆无意义片段，这些要跳过。 */
+const LATIN_NOISE = new Set(["http", "https", "www", "html", "com", "org", "cn", "net"]);
+
+/**
+ * 从最终答案里抽「像专名」的词。
+ *
+ * 刻意只认三种位置，宁可漏也不误伤：
+ *   1) 实体位置（在/毕业于/来自/位于…之后的 2–6 字中文）
+ *   2) 引号或括号里的中文名词
+ *   3) ≥3 字符的拉丁词/缩写
+ * 这样「列入年份」「万美元」这类通用搭配不会被当成专名。
+ */
+export function extractAnswerEntities(answer: string): string[] {
+  const found = new Set<string>();
+  for (const match of answer.matchAll(/(?:在|毕业于|就读于|来自|位于|就职于|任职于)([\u4e00-\u9fa5]{2,6})/g)) {
+    const token = match[1]!.replace(/(?:读大学|读书|大学|工作|毕业|学习|生活)$/u, "");
+    if (token.length >= 2) found.add(token);
+  }
+  for (const match of answer.matchAll(/[「『（(]([\u4e00-\u9fa5]{2,8})[」』）)]/g)) found.add(match[1]!);
+  for (const match of answer.matchAll(/\b[A-Za-z][A-Za-z0-9.-]{2,}\b/g)) {
+    const token = match[0];
+    if (!LATIN_NOISE.has(token.toLowerCase())) found.add(token);
+  }
+  return [...found];
+}
+
+/** 答案里出现过、但本次 run 的工具结果里一次都没出现的专名。 */
+export function findUnsupportedEntities(answer: string, evidence: string): string[] {
+  return extractAnswerEntities(answer).filter((token) => !evidence.includes(token));
 }
 
 /** 从工具参数里取 URL 的 host；不是网络请求类调用返回空串。 */
