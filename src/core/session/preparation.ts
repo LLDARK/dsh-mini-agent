@@ -96,11 +96,15 @@ function firstLine(text: string, max: number): string {
  * 抽四段：目标 / 已确认 / 已做过 / 卡点。
  * 「待办步骤」无法在不调模型的情况下可靠推导，只用「最近失败 + 未闭合调用」近似，
  * 不编造模型没说过的计划。
+ *
+ * `includeGoal=false` 时不写【目标】段：目标已经在保留的上下文里（例如 bench 单题里
+ * 它同时就是用户提问），再写一遍就是重复。
  */
 function buildTaskSkeleton(
   events: readonly AgentEvent[],
   droppedMessages: number,
   maxChars: number,
+  includeGoal: boolean,
 ): string | undefined {
   const header =
     `（系统注入：因上下文预算已压缩早期 ${droppedMessages} 条消息。` +
@@ -108,11 +112,11 @@ function buildTaskSkeleton(
   const bodyBudget = Math.max(120, maxChars - header.length - 1);
   const sections: string[] = [];
 
-  // 目标：会话最初的目标；没有 session.start 时退回最近一条用户消息
+  // 目标：只取 session.start 的原始目标。不再退回「最近一条用户消息」——
+  // 那条通常就是被锚点保住的当前提问，退回去只会重复。
   const startEvent = events.find((event) => event.type === "session.start");
-  const latestUser = [...events].reverse().find((event) => event.type === "user.message");
-  const goal = (startEvent?.type === "session.start" ? startEvent.goal : "") || (latestUser?.type === "user.message" ? latestUser.text : "");
-  if (goal.trim()) sections.push(`【目标】${clipLine(goal, 300)}`);
+  const goal = startEvent?.type === "session.start" ? startEvent.goal : "";
+  if (includeGoal && goal.trim()) sections.push(`【目标】${clipLine(goal, 300)}`);
 
   // 已确认：只取「有实际正文」的助手消息，排除只发工具调用、正文为空的中转态
   const confirmed = events
@@ -211,6 +215,18 @@ export function prepareContext(
     droppedMessages += groups.shift()!.length;
   }
 
+  // 原始目标只存在于 session.start 里，投影时被 skip，这里补一次。
+  // 去重口径：忽略空白差异（同一条题干可能带不同换行）；语义不同的不强行合并——
+  // 那种情况只会出现在调用方主动传了不同 goal 时，注入原始目标反而是有用的补充。
+  const startEvent = events.find((event) => event.type === "session.start");
+  const startGoal = startEvent?.type === "session.start" ? startEvent.goal.trim() : "";
+  const normalize = (text: string): string => text.replace(/\s+/g, " ").trim();
+  const goalAlreadyKept = (): boolean =>
+    startGoal !== "" &&
+    [...(anchor ?? []), ...groups.flat()].some(
+      (message) => message.role === "user" && normalize(message.content) === normalize(startGoal),
+    );
+
   // 压缩真的发生了才补任务骨架：没压缩时一条不加，行为与改动前完全一致。
   // 上限同时受「配置值」与「预算的 20%」约束，预算太小时宁可不塞。
   let skeleton: string | undefined;
@@ -219,7 +235,7 @@ export function prepareContext(
     Math.floor(options.maxInputTokens * SKELETON_BUDGET_RATIO),
   );
   if (droppedMessages > 0 && skeletonCap >= SKELETON_MIN_CHARS) {
-    skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap);
+    skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap, !goalAlreadyKept());
     // 骨架自己也占预算：不够就再丢几组，并把新的压缩条数写回摘要。
     // 组丢光仍超预算时接受这点溢出——骨架比多留一组工具结果更值得。
     for (let pass = 0; skeleton && pass < SKELETON_MAX_PASSES; pass += 1) {
@@ -234,14 +250,27 @@ export function prepareContext(
         droppedThisPass += removed.length;
       }
       if (droppedThisPass === 0) break; // 已经装得下
-      skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap) ?? skeleton;
+      // 丢组可能把「目标消息」本身丢掉，所以要按当前状态重算是否还需要【目标】段
+      skeleton = buildTaskSkeleton(events, droppedMessages, skeletonCap, !goalAlreadyKept()) ?? skeleton;
     }
   }
 
   const kept = [...(anchor ?? []), ...groups.flat()];
 
   const messages: ChatMessage[] = [{ role: "system", content: options.systemPrompt }];
-  if (skeleton) messages.push({ role: "user", content: skeleton });
+  if (skeleton) {
+    messages.push({ role: "user", content: skeleton });
+  } else if (startGoal !== "" && !goalAlreadyKept()) {
+    // 没有骨架（未压缩，或预算太小没塞骨架）：单独把原始目标补进来。
+    // 预算口径与上面一致：不含 system，且 kept 已经包含锚点。
+    const goalMessage: ChatMessage = {
+      role: "user",
+      content:
+        "（系统注入：本次任务的原始目标，用于对齐上下文，不属于用户的新指令。）\n" +
+        clipLine(startGoal, 300),
+    };
+    if (countTokens([goalMessage, ...kept]) <= budget) messages.push(goalMessage);
+  }
   messages.push(...kept);
 
   return {

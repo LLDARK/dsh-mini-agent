@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 上下文压缩的「连续性」回归测试。
  *
  * 缺陷：历史超预算时只做机械丢弃，压缩后模型只剩「当前提问 + 最近几步」，
@@ -16,7 +16,8 @@ import test from "node:test";
 import { prepareContext } from "../src/core/session/preparation";
 import { Session } from "../src/core/session";
 
-const SKELETON_MARK = "系统注入";
+const SKELETON_MARK = '任务骨架';
+const GOAL_MARK = '本次任务的原始目标';
 
 function tempSession(): Session {
   const dir = mkdtempSync(join(tmpdir(), "harness-compact-"));
@@ -54,7 +55,12 @@ function skeletonOf(messages: ReadonlyArray<{ role: string; content: string }>):
   return messages.find((message) => message.content.includes(SKELETON_MARK))?.content;
 }
 
-test("未触发压缩时不注入骨架，上下文与改动前一致", () => {
+/** 独立注入的「原始目标」消息（与骨架区分：骨架首行是"任务骨架"，注入首行是"原始目标"）。 */
+function goalInjections(messages: ReadonlyArray<{ role: string; content: string }>): string[] {
+  return messages.filter((message) => message.content.includes(GOAL_MARK)).map((m) => m.content);
+}
+
+test("未触发压缩时不注入骨架，但原始目标会以独立消息补进上下文", () => {
   const session = tempSession();
   session.append({ type: "session.start", goal: "目标：算一下 1+1", model: "test", workspace: "/w" });
   session.append({ type: "user.message", text: "1+1 等于几" });
@@ -69,11 +75,16 @@ test("未触发压缩时不注入骨架，上下文与改动前一致", () => {
 
   assert.equal(prepared.droppedMessages, 0, "这个用例不该触发丢弃");
   assert.equal(skeletonOf(prepared.messages), undefined, "未压缩时不能凭空多一条摘要");
+  // 未压缩时补的是「原始目标」独立消息（这正是本次修复的缺口）
   assert.deepEqual(
     prepared.messages.map((m) => m.role),
-    ["system", "user", "assistant"],
-    "未压缩时消息序列必须与改动前一致",
+    ["system", "user", "user", "assistant"],
+    "未压缩时应多一条 goal 注入，其余顺序不变",
   );
+  const goals = goalInjections(prepared.messages);
+  assert.equal(goals.length, 1, "原始目标只能出现一次");
+  assert.match(goals[0]!, /算一下 1\+1/);
+  assert.equal(prepared.messages[1]?.content, goals[0], "注入应紧跟在 system 之后");
 });
 
 test("压缩后骨架同时保留目标、已确认结论与工具足迹", () => {
@@ -244,4 +255,119 @@ test("骨架本身也计入预算：注入后不会把上下文撑爆太多", ()
     prepared.estimatedTokens <= maxInputTokens * 1.25,
     `注入骨架后超出预算过多：${prepared.estimatedTokens} / ${maxInputTokens}`,
   );
+});
+// ───────────────────────────────────────────────────────────────────────────
+// session.start.goal 进入上下文：注入与去重
+// ───────────────────────────────────────────────────────────────────────────
+
+test("压缩后目标已被丢弃时：由骨架【目标】负责，不再独立注入", () => {
+  const session = tempSession();
+  seedLongSession(session, { goal: "调研 DeepSeek V4 的发布时间与版本号", rounds: 20 });
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 1_500,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+  });
+
+  const skeleton = skeletonOf(prepared.messages);
+  assert.ok(skeleton, "压缩后应有骨架");
+  assert.match(skeleton!, /【目标】.*DeepSeek V4/, "骨架负责保留目标");
+  assert.equal(goalInjections(prepared.messages).length, 0, "有骨架时不能再独立注入，避免重复");
+});
+
+test("压缩后目标仍在上下文（bench 单题形态）：骨架不再写【目标】，全文恰好一次", () => {
+  const question = "这道题问的是 DeepSeek V4 的发布时间";
+  const session = tempSession();
+  session.append({ type: "session.start", goal: question, model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: question });
+  for (let i = 1; i <= 40; i += 1) {
+    session.append({ type: "assistant.message", text: "", toolCalls: [{ id: `b${i}`, name: "web_search", arguments: "{}" }] });
+    session.append({ type: "tool.result", callId: `b${i}`, name: "web_search", ok: true, content: "结果".repeat(300) });
+  }
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 2_000,
+    keepRecentMessages: 2,
+    foldToolResultChars: 100,
+    anchorText: question, // bench 里 AgentLoop 会传本次提问
+  });
+
+  assert.ok(prepared.droppedMessages > 0, "应当触发压缩");
+  const skeleton = skeletonOf(prepared.messages);
+  assert.ok(skeleton, "压缩后应有骨架");
+  assert.doesNotMatch(skeleton!, /【目标】/, "目标已在上文时骨架不能再写一遍");
+  assert.equal(goalInjections(prepared.messages).length, 0, "也不能再独立注入");
+
+  const occurrences = prepared.messages
+    .map((m) => m.content)
+    .join("\\n")
+    .split(question).length - 1;
+  assert.equal(occurrences, 1, `目标在上下文里只能出现一次，实际 ${occurrences} 次`);
+});
+
+test("没有 session.start（goal 缺失）时：不注入任何东西，序列与改动前一致", () => {
+  const session = tempSession();
+  session.append({ type: "user.message", text: "随便聊聊" });
+  session.append({ type: "assistant.message", text: "好的", toolCalls: [] });
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 200_000,
+    keepRecentMessages: 30,
+    foldToolResultChars: 3_000,
+  });
+
+  assert.equal(goalInjections(prepared.messages).length, 0);
+  assert.deepEqual(
+    prepared.messages.map((m) => m.role),
+    ["system", "user", "assistant"],
+    "goal 缺失时不能产生任何额外消息",
+  );
+});
+
+test("goal 与用户消息仅空白/换行不同：不重复注入", () => {
+  const session = tempSession();
+  session.append({
+    type: "session.start",
+    goal: "  算一下   1+1\n 等于几  ",
+    model: "test",
+    workspace: "/w",
+  });
+  session.append({ type: "user.message", text: "算一下 1+1 等于几" });
+  session.append({ type: "assistant.message", text: "等于 2", toolCalls: [] });
+
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: 200_000,
+    keepRecentMessages: 30,
+    foldToolResultChars: 3_000,
+  });
+
+  assert.equal(goalInjections(prepared.messages).length, 0, "仅空白差异时不能重复注入");
+  assert.deepEqual(prepared.messages.map((m) => m.role), ["system", "user", "assistant"]);
+});
+
+test("锚点超长、预算紧张时：goal 注入不会额外撑爆上下文", () => {
+  const longQuestion = "超长提问".repeat(750); // 3000 字，本身已超预算
+  const session = tempSession();
+  session.append({ type: "session.start", goal: "原始目标：查某个资料", model: "test", workspace: "/w" });
+  session.append({ type: "user.message", text: longQuestion });
+  session.append({ type: "assistant.message", text: "收到", toolCalls: [] });
+
+  const budget = 1_000;
+  const prepared = prepareContext(session.all, {
+    systemPrompt: "sys",
+    maxInputTokens: budget,
+    keepRecentMessages: 30,
+    foldToolResultChars: 3_000,
+    anchorText: longQuestion,
+  });
+
+  assert.equal(goalInjections(prepared.messages).length, 0, "装不下时宁可不注入");
+  // 既有行为：锚点永不丢弃，因此总量仍可能超预算；注入不能让它更糟
+  const withoutInjection = prepared.messages.every((m) => !m.content.includes(GOAL_MARK));
+  assert.ok(withoutInjection);
 });
