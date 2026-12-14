@@ -191,6 +191,13 @@ export class AgentLoop {
     // 检索饱和判定：连续几轮都拿不到新链接，说明再换源也没用
     const seenUrls = new Set<string>();
     let dryRetrievals = 0;
+    // 「只搜不抓」检测：连续搜索却没打开任何页面，是"摘要驱动作答"的典型征兆。
+    let searchesSinceFetch = 0;
+    let fetchAttempts = 0;
+    let candidates: string[] = [];
+    let fetchNudgeSent = false;
+    let convergeSent = false;
+    let unverifiedNudgeSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -271,6 +278,26 @@ export class AgentLoop {
             turn -= 1; // 这一轮不算数
             continue;
           }
+          // 收尾前的证据检查：一次页面都没打开却给出确定结论，打回一次，
+          // 要求打开 1 个候选核验，或在答案里标注「仅二手摘要」。最多一次。
+          if (
+            !unverifiedNudgeSent &&
+            fetchAttempts === 0 &&
+            candidates.length > 0 &&
+            reply.text.trim().length > 0 &&
+            !isGiveUpAnswer(reply.text)
+          ) {
+            unverifiedNudgeSent = true;
+            this.session.append({
+              type: "user.message",
+              text:
+                "（系统提示）你这次一次页面都没打开。要么打开 1 个候选页核验后重答：\n" +
+                `${candidates[0]}\n` +
+                "要么在答案里明确写「仅二手摘要，未核实」。",
+            });
+            this.log("[loop] 收尾未抓取任何页面，已要求核验或标注二手");
+            continue;
+          }
           const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
           if (missing.length > 0 && !nudged) {
             nudged = true;
@@ -319,6 +346,14 @@ export class AgentLoop {
             this.searchesUsed += 1;
             dryRetrievals = collectNewUrls(content, seenUrls) > 0 ? 0 : dryRetrievals + 1;
           }
+          if (call.name === "web_search") {
+            searchesSinceFetch += 1;
+            candidates = mergeCandidates(candidates, rankSearchCandidates(content, goal));
+          } else if (call.name === "fetch_page" || call.name === "web_fetch") {
+            // 只要尝试过抓取就算「抓过」：失败也算，避免抓取失败后还被反复催抓。
+            fetchAttempts += 1;
+            searchesSinceFetch = 0;
+          }
         }
 
         // 不变式：本轮写入的每条 tool_call 都必须有对应 result。
@@ -338,6 +373,37 @@ export class AgentLoop {
             text: "（系统提示）最近几次检索都没有出现新链接，说明公开渠道基本已经挖到底了。不要再换关键词或换站点，立刻用已经拿到的结果回答：说清找到了什么、没找到什么；地址只给最相关的 2~3 条。",
           });
           this.log("[loop] 检索已饱和，提示收尾");
+        }
+
+        // 只搜不抓：给一次明确指令，让它打开 1 个候选页，而不是继续换关键词。
+        if (
+          !fetchNudgeSent &&
+          fetchAttempts === 0 &&
+          searchesSinceFetch >= SEARCH_ONLY_HINT_THRESHOLD &&
+          candidates.length > 0
+        ) {
+          fetchNudgeSent = true;
+          this.session.append({
+            type: "user.message",
+            text:
+              `（系统提示）你已经连续搜索 ${searchesSinceFetch} 次、一次页面都没打开。` +
+              `只挑 1 个高价值候选用 fetch_page 打开核验：\n${candidates[0]}\n` +
+              "不要再新增搜索词；打开后无论内容如何，都基于它作答或收尾；抓取失败即停。",
+          });
+          this.log("[loop] 连续只搜不抓，已提示打开候选页");
+        } else if (
+          !convergeSent &&
+          fetchAttempts === 0 &&
+          searchesSinceFetch >= SEARCH_ONLY_CONVERGE_THRESHOLD
+        ) {
+          convergeSent = true;
+          this.session.append({
+            type: "user.message",
+            text:
+              `（系统提示）已经连续搜索 ${searchesSinceFetch} 次却没有打开任何页面。` +
+              "停止更换关键词，用已有信息收尾；若确实还缺关键证据，只允许打开上一条提示里给出的那 1 个候选。",
+          });
+          this.log("[loop] 搜索无抓取达到上限，已提示收敛");
         }
       }
 
@@ -797,6 +863,104 @@ export function buildSearchLinks(goal: string): SuggestedLink[] {
 
 /** 同一站点连续失败到第几次，开始在结果里提示换源。 */
 const HOST_FAILURE_HINT_THRESHOLD = 2;
+
+/** 连续搜索多少次仍没打开页面，就提示去抓 1 个候选。 */
+const SEARCH_ONLY_HINT_THRESHOLD = 3;
+/** 连续搜索多少次仍没打开页面，就要求收敛收尾。 */
+const SEARCH_ONLY_CONVERGE_THRESHOLD = 5;
+/** 候选池上限：避免长会话里 hint 文本无限膨胀。 */
+const CANDIDATE_LIMIT = 10;
+
+/** 百科、字典、问答、聚合站：候选抓取时不值得打开。 */
+const CANDIDATE_BLOCKLIST = [
+  "baike.baidu.com",
+  "wapbaike.baidu.com",
+  "zhidao.baidu.com",
+  "wikipedia.org",
+  "wiktionary.org",
+  "zdic.net",
+  "sogou.com",
+  "so.com",
+  "hanyuguoxue.com",
+  "hgcha.com",
+];
+
+function isBlockedCandidateHost(host: string): boolean {
+  if (host.includes("dict.")) return true;
+  return CANDIDATE_BLOCKLIST.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+}
+
+/** 从题面抽取关键词：引号原话、≥4 字中文串、≥4 字符英文词。 */
+export function extractGoalKeywords(goal: string): string[] {
+  const keywords = new Set<string>();
+  for (const match of goal.matchAll(/[「『"“]([^」』"”]{2,40})[」』"”]/g)) {
+    const text = match[1]?.trim();
+    if (text) keywords.add(text);
+  }
+  for (const match of goal.matchAll(/[\u4e00-\u9fa5]{4,}/g)) keywords.add(match[0]);
+  for (const match of goal.matchAll(/[A-Za-z][A-Za-z0-9._-]{3,}/g)) keywords.add(match[0].toLowerCase());
+  return [...keywords];
+}
+
+/**
+ * 从 web_search 的输出里挑出值得打开的候选页。
+ *
+ * 通用规则，不针对任何题目：先排除百科/字典/问答/聚合页，再按
+ * 「正文页 > 含题面关键词 > 根路径」打分，避免模型只读摘要就下结论。
+ */
+export function rankSearchCandidates(content: string, goal: string, limit = 3): string[] {
+  const keywords = extractGoalKeywords(goal).map((keyword) => keyword.toLowerCase());
+  const lines = content.split("\n");
+  const scored: { url: string; score: number; order: number }[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!line.startsWith("URL: ")) continue;
+    const url = line.slice(5).trim();
+    if (!/^https?:\/\//i.test(url)) continue;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      continue;
+    }
+    if (isBlockedCandidateHost(parsed.hostname.toLowerCase())) continue;
+    if (/^\/(search|s|tag|list|so)\b/i.test(parsed.pathname)) continue;
+
+    const title = lines[i - 1] ?? "";
+    const snippet = lines[i + 2] ?? "";
+    const haystack = `${title}\n${snippet}`.toLowerCase();
+
+    let score = 0;
+    if (keywords.some((keyword) => keyword && haystack.includes(keyword))) score += 2;
+    if (/\/(article|news|p|video|status|post)\//i.test(parsed.pathname) || /\.html?$/i.test(parsed.pathname)) {
+      score += 1;
+    }
+    if (parsed.pathname === "/" || parsed.pathname === "") score -= 1;
+
+    scored.push({ url, score, order: i });
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, limit)
+    .map((item) => item.url);
+}
+
+/** 合并候选池：去重、保序、封顶。 */
+export function mergeCandidates(
+  existing: readonly string[],
+  found: readonly string[],
+  limit = CANDIDATE_LIMIT,
+): string[] {
+  const merged = [...existing];
+  for (const url of found) {
+    if (merged.length >= limit) break;
+    if (!merged.includes(url)) merged.push(url);
+  }
+  return merged;
+}
 
 /** 从工具参数里取 URL 的 host；不是网络请求类调用返回空串。 */
 function hostOfCall(call: ToolCall): string {
