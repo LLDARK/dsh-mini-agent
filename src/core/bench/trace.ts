@@ -22,6 +22,11 @@ export interface TraceRecord {
   result?: string;
   source?: string;
   end_time?: number;
+  /** 以下为审计扩展字段，仅在 KUN_TRACE_EXTRA=1 时输出，默认不写以保持平台契约稳定。 */
+  ok?: boolean;
+  call_id?: string;
+  kind?: "tool" | "repair" | "nudge" | "user";
+  duration_ms?: number;
 }
 
 export interface BuildTraceOptions {
@@ -62,6 +67,8 @@ function parseArguments(raw: string): JsonObject {
  */
 export function buildTrace(events: readonly AgentEvent[], options: BuildTraceOptions): TraceRecord[] {
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
+  // 扩展字段默认关闭：平台对 trace 的校验强度未知，保持旧契约最稳。
+  const extra = process.env.KUN_TRACE_EXTRA === "1";
   const records: TraceRecord[] = [];
   const callIndex = new Map<string, { name: string; arguments: JsonObject }>();
   let userTurns = 0;
@@ -88,12 +95,19 @@ export function buildTrace(events: readonly AgentEvent[], options: BuildTraceOpt
         break;
 
       case "user.message":
+        // 系统注入的提示（打回/收敛）不是用户发言：开着扩展字段时单独标 kind，
+        // 且不递增 turn，避免把一次提问拆成好几轮。
+        if (extra && event.origin === "system") {
+          push({ turn: Math.max(1, userTurns), time, role: "user", content: clip(event.text, maxChars), kind: "nudge" });
+          break;
+        }
         userTurns += 1;
         push({
           turn: userTurns,
           time,
           role: "user",
           content: clip(event.text, maxChars),
+          ...(extra ? { kind: "user" as const } : {}),
         });
         break;
 
@@ -112,6 +126,14 @@ export function buildTrace(events: readonly AgentEvent[], options: BuildTraceOpt
           name: call?.name ?? event.name,
           arguments: call?.arguments ?? {},
           result: clip(event.content, maxChars),
+          ...(extra
+            ? {
+                ok: event.ok,
+                call_id: event.callId,
+                kind: (event.origin === "repair" ? "repair" : "tool") as "tool" | "repair",
+                ...(typeof event.durationMs === "number" ? { duration_ms: event.durationMs } : {}),
+              }
+            : {}),
         });
         break;
       }

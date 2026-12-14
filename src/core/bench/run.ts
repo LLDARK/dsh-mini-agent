@@ -138,6 +138,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     rejectGiveUp: true,
     // 零工具事实答案等于凭记忆作答：打回一次要求先检索（交互模式不启用）
     toolFreeGuard: true,
+    // 思考过程落进 session 作为审计证据（不投影、不进请求）
+    persistReasoning: true,
     maxInputTokens: 80_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {

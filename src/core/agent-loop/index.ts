@@ -59,6 +59,8 @@ export interface AgentLoopOptions {
    * 交互模式下用户可能只是闲聊，不适用。
    */
   toolFreeGuard?: boolean;
+  /** 把 provider 返回的 reasoning 落进 session，仅作审计证据（不投影、不进请求）。 */
+  persistReasoning?: boolean;
   log?: (line: string) => void;
   sessionDir?: string;
 }
@@ -127,6 +129,7 @@ export class AgentLoop {
   private readonly saturationNudge: boolean;
   private readonly rejectGiveUp: boolean;
   private readonly toolFreeGuard: boolean;
+  private readonly persistReasoning: boolean;
   /** 单个站点连续失败次数：用于在失败结果里提示「别再换路径重试」。 */
   private readonly hostFailures = new Map<string, number>();
   /** 日志回调抛异常被吞掉的次数。观测用：兜底行为不变，但不再完全静默。 */
@@ -149,6 +152,7 @@ export class AgentLoop {
     this.saturationNudge = options.saturationNudge !== false;
     this.rejectGiveUp = options.rejectGiveUp === true;
     this.toolFreeGuard = options.toolFreeGuard === true;
+    this.persistReasoning = options.persistReasoning === true;
     this.buildPrompt =
       options.systemPrompt ??
       ((context) =>
@@ -269,6 +273,9 @@ export class AgentLoop {
           type: "assistant.message",
           text: reply.text,
           toolCalls: reply.toolCalls,
+          ...(this.persistReasoning && reply.reasoning
+            ? { reasoning: reply.reasoning.slice(0, REASONING_MAX_CHARS) }
+            : {}),
         });
         lastText = reply.text;
 
@@ -623,6 +630,7 @@ export class AgentLoop {
     files: WrittenFile[],
     signal?: AbortSignal,
   ): Promise<{ content: string; ok: boolean }> {
+    const startedAt = Date.now();
     if (this.guard.observe(call)) {
       // 拦截文案必须可操作：告诉它是第几次、为什么可能合理、以及不要靠换路径写法绕。
       // 与 forgetDropped 的语义保持一致——「压缩后首次会放行」这句是有代码保证的。
@@ -633,7 +641,15 @@ export class AgentLoop {
         "若再次被拦，说明确实在原地打转。" +
         "请不要再换路径写法（./、尾斜杠、改 max_chars）绕开拦截——那只会消耗轮次。" +
         "拿不到原文时，基于已有信息给出结论，并明确说明缺哪些文件。";
-      this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
+      this.session.append({
+        type: "tool.result",
+        callId: call.id,
+        name: call.name,
+        ok: false,
+        content,
+        origin: "tool",
+        durationMs: 0,
+      });
       this.log(`[tool] ${call.name} 同参第 ${times} 次调用，已拦截`);
       return { content, ok: false };
     }
@@ -675,6 +691,8 @@ export class AgentLoop {
       name: call.name,
       ok: result.ok,
       content: result.content,
+      origin: "tool",
+      durationMs: Date.now() - startedAt,
     });
     this.log(`[tool] ← ${call.name} ${result.ok ? "ok" : "failed"} ${result.content.length} 字符`);
     return { content: result.content, ok: result.ok };
@@ -936,7 +954,8 @@ export function buildSearchLinks(goal: string): SuggestedLink[] {
 
 /** 同一站点连续失败到第几次，开始在结果里提示换源。 */
 const HOST_FAILURE_HINT_THRESHOLD = 2;
-
+/** reasoning 落盘上限：只作审计证据，避免把 session 撑大。 */
+const REASONING_MAX_CHARS = 2_000;
 /** 连续搜索多少次仍没打开页面，就提示去抓 1 个候选。 */
 const SEARCH_ONLY_HINT_THRESHOLD = 3;
 /** 连续搜索多少次仍没打开页面，就要求收敛收尾。 */

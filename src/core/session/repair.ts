@@ -39,12 +39,13 @@ export function findDanglingToolCalls(events: readonly AgentEvent[]): DanglingCa
  */
 export function buildRepairDrafts(
   events: readonly AgentEvent[],
-): Array<{ type: "tool.result"; callId: string; name: string; ok: boolean; content: string }> {
+): Array<{ type: "tool.result"; callId: string; name: string; ok: boolean; content: string; origin: "repair" }> {
   return findDanglingToolCalls(events).map((call) => ({
     type: "tool.result" as const,
     callId: call.callId,
     name: call.name,
     ok: false,
     content: `[repair] 工具 ${call.name} 在上一轮未返回结果（进程中断或异常），按失败占位继续。`,
+    origin: "repair" as const,
   }));
 }

@@ -15,9 +15,17 @@ export interface EventBase {
 export type AgentEvent = EventBase &
   (
     | { type: "session.start"; goal: string; model: string; workspace: string }
-    | { type: "user.message"; text: string; images?: string[] }
-    | { type: "assistant.message"; text: string; toolCalls: ToolCall[] }
-    | { type: "tool.result"; callId: string; name: string; ok: boolean; content: string }
+    | { type: "user.message"; text: string; images?: string[]; origin?: "user" | "system" }
+    | { type: "assistant.message"; text: string; toolCalls: ToolCall[]; reasoning?: string }
+    | {
+        type: "tool.result";
+        callId: string;
+        name: string;
+        ok: boolean;
+        content: string;
+        origin?: "tool" | "repair";
+        durationMs?: number;
+      }
     | { type: "context.compacted"; dropped: number; note: string }
     | {
         type: "turn.end";
