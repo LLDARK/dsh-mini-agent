@@ -67,3 +67,10 @@ test("中文单位统一简体，且不要求全局繁简转换", () => {
   assert.match(text, /数字保留原文精度/, "不得四舍五入");
   assert.match(text, /不要做全局繁简转换/, "避免误伤专有名词");
 });
+
+test("搜索后端只用 fusion / tavily，避免必败的 deepseek 调用", () => {
+  const text = prompt();
+  assert.match(text, /搜索后端只用 `fusion` 或 `tavily`/, "要正面给出可用后端");
+  assert.match(text, /不要传 `backend=deepseek`/, "要点名禁止的后端");
+  assert.match(text, /必定失败/, "要说明原因，否则模型会再试");
+});
