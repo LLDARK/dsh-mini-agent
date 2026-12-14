@@ -39,9 +39,21 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  // 只加载项目根目录的 .env（搜索工具用的 key）。--baseurl/--key 来自 Runner，
-  // 不会被 .env 覆盖：provider 用的是显式传进去的值。
-  loadEnv(".env", PROJECT_ROOT);
+  // 跑分模式默认**不**读本地 .env：
+  //   1) 平台只授权本题的 --baseurl/--key，本地密钥不该参与；
+  //   2) 新版平台会用临时代理检查 Agent 的对外请求，检测到第三方大模型请求会终止本题，
+  //      而 .env 里的 search/tavily key 会让工具去调外部服务，容易被误判。
+  // 确实需要本地检索后端时显式打开 DSH_BENCH_LOAD_ENV=1。
+  if (process.env.DSH_BENCH_LOAD_ENV === "1") {
+    loadEnv(".env", PROJECT_ROOT);
+  }
+
+  // 新版平台要求所有出站请求经过它注入的代理，而 Node 的 fetch 默认不读
+  // HTTP_PROXY/HTTPS_PROXY，必须靠 NODE_USE_ENV_PROXY=1 打开（由 dsh.exe 启动器注入）。
+  // 这一层只做检查：没打开就明确报出来，省得预检失败时还要猜原因。
+  if ((process.env.HTTPS_PROXY || process.env.HTTP_PROXY) && process.env.NODE_USE_ENV_PROXY !== "1") {
+    process.stderr.write("[bench] 警告：检测到代理环境变量但 NODE_USE_ENV_PROXY 未开启，出站请求可能绕过代理\n");
+  }
 
   const scrub = redact(args.key);
   const log = (message: string): void => {

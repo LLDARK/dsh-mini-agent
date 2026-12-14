@@ -63,13 +63,12 @@ Geass --help                   # 帮助
 
 ## Harness Bench 跑分
 
-平台：`https://bench.ainami.tech:3071`。当前只有 **WebSearch Bench v1**：7 道题，按 `accuracy@1`
-排名，同分时依次比 `total_tokens`（少者优）、`duration_ms`（快者优）。也就是说
-「答对 7 道」是满分线，成本和耗时决定同分时的名次。
+平台地址由课程给出（例如 `https://bench.ainami.tech:3072`），同一份 Runner 可登录不同地址。
+榜单按「准确率 → 总 Token（升序）→ 耗时（升序）」排序，先答对、再谈成本。
 
 ### 一、入口契约
 
-Runner 每次启动一道题（独立临时目录，180 秒硬超时），固定传 6 个参数：
+Runner 每次启动一道题（独立临时目录，单题硬超时），固定传 6 个参数：
 
 ```powershell
 dsh --baseurl "<模型地址>" --key "<临时凭据>" prompt "<完整提示词>"
@@ -93,7 +92,20 @@ dsh --baseurl "<模型地址>" --key "<临时凭据>" prompt "<完整提示词>"
 `trace` 是本机轨迹文件的**绝对路径**，UTF-8、一行一个 JSON、`seq` 从 0 连续、
 `turn` 从 1 开始（首轮前的系统提示用 0）、`time` 是 Unix 毫秒。日志随便打，只要在标记外或走 stderr。
 
-### 二、构建与自测（不需要账号、不花 token）
+### 二、新版平台的网络要求（3072 起）
+
+平台会用临时代理检查 Agent 及其子进程的出站请求：**所有请求必须经过它注入的
+`HTTP_PROXY`/`HTTPS_PROXY`（带认证）与临时 CA**，并且只允许平台下发的模型地址作为大模型来源；
+检测到第三方大模型请求会终止本题、不交卷。搜索与网页抓取可以正常使用。
+
+Node 的 `fetch` 默认不读代理环境变量，所以 `dsh.exe` 启动器会给子进程注入
+`NODE_USE_ENV_PROXY=1`（实测有效），CA 由平台设置的 `NODE_EXTRA_CA_CERTS` 自动生效。
+启动器日志会记录代理地址但**不带账号密码**。
+
+跑分模式默认不读本地 `.env`：平台的临时凭据只用于那一题，本地 search/tavily key 不参与，
+避免被误判为外部模型调用（确需本地后端时设 `DSH_BENCH_LOAD_ENV=1`）。
+
+### 三、构建与自测（不需要账号、不花 token）
 
 ```powershell
 npm run bench:build      # esbuild 打包 → dist/bench.mjs（冷启动几十毫秒）
@@ -104,19 +116,22 @@ npm test                 # 单测（含 bench 协议层）
 
 自测把 Runner 会校验的硬性规则全部覆盖一遍；任何一条不通过都会打印出来，便于在登录前先修。
 
-### 三、跑分
+### 四、跑分
 
-下载 Windows Runner（`harness-bench-windows-amd64.exe`），登录后执行：
+下载对应平台的 Windows Runner（`harness-bench-windows-amd64.exe`），然后：
 
 ```powershell
-.\harness-bench.exe login https://bench.ainami.tech:3071
-.\harness-bench.exe run --data-id websearch-bench@v1 -- "<项目目录>\dsh.exe"
+.\harness-bench.exe login <平台地址>     # 输入私有 User ID（不回显）
+.\harness-bench.exe list                # 看可提交的榜单与数据 ID
+.\harness-bench.exe run --data-id <数据 ID> -- "<项目目录>\dsh.exe"
 ```
 
-`--` 后面只接一个可执行文件；路径含空格时用双引号包住。中断后 `--resume <run_id>` 续跑，
-想刷新一轮加 `--rerun`。
+`--` 后面只接一个可执行文件；路径含空格时用双引号包住。中断后
+`run --resume <run_id> -- "<Agent>"` 续跑，想从第一题重来加 `--rerun`。
+新版 Runner 在首次领题前会先用一道图文题做**预检**（校验答案/轨迹/产物格式），
+预检失败不会创建跑分记录，可以先放心试。
 
-### 四、实现要点与取舍
+### 五、实现要点与取舍
 
 | 关注点 | 做法 | 为什么 |
 |---|---|---|

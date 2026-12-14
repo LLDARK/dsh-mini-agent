@@ -6,6 +6,7 @@ rem may rewrite % & | inside the prompt. Use this file only when dsh.exe is abse
 rem
 rem Keep this file ASCII-only: cmd.exe parses batch files with the OEM codepage.
 setlocal
+set "NODE_USE_ENV_PROXY=1"
 set "ROOT=%~dp0"
 set "NODE_EXE=%DSH_NODE%"
 if defined NODE_EXE if exist "%NODE_EXE%" goto run

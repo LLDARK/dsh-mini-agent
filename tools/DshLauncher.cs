@@ -75,6 +75,11 @@ internal static class DshLauncher
         info.StandardErrorEncoding = Encoding.UTF8;
         info.Arguments = JoinArguments(scriptArgs);
 
+        // 跑分平台会注入带认证的 HTTP_PROXY/HTTPS_PROXY 和临时 CA，并要求所有出站请求
+        // 经过它的代理。Node 的 fetch 默认不读这些变量，必须显式打开这个开关。
+        info.EnvironmentVariables["NODE_USE_ENV_PROXY"] = "1";
+        Log(logPath, "proxy=" + DescribeProxy() + " extraCa=" + (Environment.GetEnvironmentVariable("NODE_EXTRA_CA_CERTS") != null));
+
         try
         {
             using (Process child = new Process())
@@ -246,6 +251,21 @@ internal static class DshLauncher
     {
         try { return Directory.GetCurrentDirectory(); }
         catch (Exception error) { return "(不可用: " + error.Message + ")"; }
+    }
+
+    /// <summary>描述代理配置，但**不**输出账号密码——日志里不允许出现凭据。</summary>
+    private static string DescribeProxy()
+    {
+        string[] names = { "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy" };
+        foreach (string name in names)
+        {
+            string value = Environment.GetEnvironmentVariable(name);
+            if (string.IsNullOrEmpty(value)) continue;
+            int at = value.LastIndexOf('@');
+            string safe = at >= 0 ? value.Substring(at + 1) : value;
+            return name + "=" + safe;
+        }
+        return "(none)";
     }
 
     private static string Tail(string text, int max)
