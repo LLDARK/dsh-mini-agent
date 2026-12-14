@@ -74,3 +74,10 @@ test("搜索后端只用 fusion / tavily，避免必败的 deepseek 调用", () 
   assert.match(text, /不要传 `backend=deepseek`/, "要点名禁止的后端");
   assert.match(text, /必定失败/, "要说明原因，否则模型会再试");
 });
+
+test("答案格式：『谁的X』题必须同时写出主体与属性", () => {
+  const text = prompt();
+  assert.match(text, /谁的 X \/ 哪家的 X \/ 哪个机构的 X/, "规则要覆盖这三类问法");
+  assert.match(text, /「谁」和 X 都是答案的一部分/, "要说明两者缺一不可");
+  assert.match(text, /只写 X 不写「谁」视为不完整/, "要给出不完整的判据");
+});
