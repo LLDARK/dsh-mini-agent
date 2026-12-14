@@ -87,8 +87,9 @@ export class DeepSeekProvider implements LlmProvider {
     } catch (error) {
       // 服务端不支持多模态时（400/415/422），去掉图片重试一次：
       // 「看不到图」也比「整题报错」强，至少还能靠文字和搜索拿分。
+      // 但必须明确告诉模型图片没了，否则图片线索题会变成无图瞎猜。
       if (isImageRejected(error) && hasImages(req)) {
-        payload = await this.request(stripImages(req), signal);
+        payload = await this.request(withImageUnavailableNotice(stripImages(req)), signal);
       } else {
         throw error;
       }
@@ -220,6 +221,30 @@ function stripImages(req: LlmRequest): LlmRequest {
       return rest;
     }),
   };
+}
+
+/** 图片被剥离时追加给模型的说明：不能假装看过图。 */
+export const IMAGE_UNAVAILABLE_NOTICE =
+  "（系统提示）本题附带的图片未能载入，你无法查看图片内容。" +
+  "不要凭猜测回答图片里的实体、编号或文字；请明确说明缺图，" +
+  "只基于可见文本作答，并把依赖图片的部分标注为无法确认。";
+
+/**
+ * 在图片被剥离后的重试请求里补一条提示。
+ *
+ * 追加到已有的 system 消息上，而不是新插一条 message：
+ * 不改变消息条数与角色顺序，对各类 OpenAI 兼容服务端最安全。
+ */
+export function withImageUnavailableNotice(req: LlmRequest): LlmRequest {
+  const messages = req.messages.map((message) => ({ ...message }));
+  const systemIndex = messages.findIndex((message) => message.role === "system");
+  if (systemIndex >= 0) {
+    const system = messages[systemIndex]!;
+    messages[systemIndex] = { ...system, content: `${system.content}\n\n${IMAGE_UNAVAILABLE_NOTICE}` };
+  } else {
+    messages.unshift({ role: "system", content: IMAGE_UNAVAILABLE_NOTICE });
+  }
+  return { ...req, messages };
 }
 
 /**
