@@ -260,6 +260,15 @@ export function decodeHtml(buffer: Buffer, contentType: string): DecodedHtml {
   }
 }
 
+/** 截断时必须说清「只给了多少、总共有多少、下一步做什么」，否则模型会凭记忆补全。 */
+function truncatedNotice(returned: number, total: number): string {
+  return (
+    `[截断] 当前只返回前 ${returned} 字符，原文共 ${total} 字符。` +
+    "学历/年份/数字等关键信息可能在后文：请把 max_chars 调大后重抓同一 URL，" +
+    "或换来源；不要凭记忆补全缺失内容。"
+  );
+}
+
 function renderDocument(
   url: string,
   title: string,
@@ -267,7 +276,10 @@ function renderDocument(
   maxChars: number,
   engine: string,
 ): string {
-  const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n…（正文已截断，共 ${text.length} 字符）` : text;
+  const clipped =
+    text.length > maxChars
+      ? `${text.slice(0, maxChars)}\n${truncatedNotice(Math.min(maxChars, text.length), text.length)}`
+      : text;
   return [
     `URL: ${url}`,
     `TITLE: ${title || "(无标题)"}`,
@@ -346,7 +358,10 @@ export const fetchPageTool: Tool = {
       }
     }
 
-    const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n…（正文已截断）` : text;
+    const clipped =
+      text.length > maxChars
+        ? `${text.slice(0, maxChars)}\n${truncatedNotice(Math.min(maxChars, text.length), text.length)}`
+        : text;
     const images = includeImages ? extractImageUrls(html, response.url) : [];
     const imageLines = includeImages
       ? ["IMAGES:", ...(images.length > 0 ? images.map((image, i) => `${i + 1}. ${image}`) : ["(none)"]), ""]
@@ -357,6 +372,7 @@ export const fetchPageTool: Tool = {
       `STATUS: ${response.status}`,
       `TITLE: ${title || "(无标题)"}`,
       `BYTES: ${buffer.length}`,
+      `CHARS: ${text.length}`,
       ...(decoded.charset === "utf-8" ? [] : [`ENCODING: ${decoded.charset}`]),
       ...(decoded.suspicious
         ? ["ENCODING_WARNING: 编码声明与实际不符，已按 UTF-8 回退，中文可能不准确；关键数字请换一个来源核对"]

@@ -91,3 +91,50 @@ test("fetch_page 抓 GBK 页面时带回中文正文并标注编码", async () =
     globalThis.fetch = original;
   }
 });
+test("截断时给出「返回 N / 共 M / 下一步」的可执行提示", async () => {
+  const original = globalThis.fetch;
+  const longHtml = `<html><head><meta charset="utf-8"><title>长文</title></head><body><p>${"正".repeat(5000)}</p></body></html>`;
+  globalThis.fetch = (async () =>
+    new Response(Buffer.from(longHtml, "utf8"), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    })) as typeof fetch;
+
+  try {
+    const workspace = mkdtempSync(join(tmpdir(), "trunc-"));
+    const result = await fetchPageTool.run(
+      { url: "https://example.com/long.html", max_chars: 300 },
+      { workspace, sessionId: "s_test" },
+    );
+    assert.equal(result.ok, true);
+    assert.match(result.content, /\[截断\]/, "要有明确标记");
+    assert.match(result.content, /当前只返回前 300 字符/, "要说明返回多少");
+    assert.match(result.content, /原文共 \d+ 字符/, "要说明原文总量");
+    assert.match(result.content, /把 max_chars 调大后重抓/, "要给出下一步动作");
+    assert.match(result.content, /不要凭记忆补全/, "要禁止凭记忆补全");
+    assert.match(result.content, /CHARS: \d+/, "HTML 路径也要带正文字符数");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("未截断时没有截断提示", async () => {
+  const original = globalThis.fetch;
+  const shortHtml = `<html><head><meta charset="utf-8"><title>短文</title></head><body><p>${"正".repeat(50)}</p></body></html>`;
+  globalThis.fetch = (async () =>
+    new Response(Buffer.from(shortHtml, "utf8"), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    })) as typeof fetch;
+
+  try {
+    const workspace = mkdtempSync(join(tmpdir(), "trunc2-"));
+    const result = await fetchPageTool.run(
+      { url: "https://example.com/short.html", max_chars: 3000 },
+      { workspace, sessionId: "s_test" },
+    );
+    assert.doesNotMatch(result.content, /\[截断\]/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
