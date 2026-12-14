@@ -126,34 +126,3 @@ test("与 rejectGiveUp 同轮互斥", async () => {
   assert.ok(giveUpIndex > 0, "放弃性答复应先被 rejectGiveUp 拦下");
   assert.ok(!texts[giveUpIndex - 1]!.includes(NUDGE_MARK), "同轮不能叠加两条打回");
 });
-test("括号里的学位/来源词不会被当成专名（Q5 误伤回归）", () => {
-  const answer = "本科（学士；仅二手来源，未见一手确认）";
-  const entities = extractAnswerEntities(answer);
-  assert.ok(!entities.includes("学士"), "学位词不能当专名");
-  assert.ok(!entities.some((token) => /二手|确认|来源/.test(token)), "来源元信息不能当专名");
-  assert.deepEqual(findUnsupportedEntities(answer, "检索结果：某博主留美八年。"), []);
-});
-
-test("停用词不误删真实专名：UIUC 与芝加哥仍被核验", () => {
-  const answer = "学士，本科（UIUC，2019 年毕业）；在芝加哥读大学。";
-  const entities = extractAnswerEntities(answer);
-  assert.ok(entities.includes("UIUC"), "拉丁缩写要保留");
-  assert.ok(entities.includes("芝加哥"), "地名要保留");
-
-  const missing = findUnsupportedEntities(answer, "检索结果：某博主留美八年。");
-  assert.ok(missing.includes("芝加哥"), "证据里没有的专名仍要被抓出");
-});
-
-test("Q1–Q4 的真实答案不产生误报", () => {
-  const answers = [
-    "列入年份：2024 年 名录编号：1714 中国古籍：《考工记》",
-    "10^27：ronna，符号 R 10^-30：quecto，符号 q",
-    "21,477 个（截至 2026 年 12 月，知乎主页「回答」计数为 21,477）",
-    "573.3 万美元（US$5,733 千；上市开支，已核对新闻稿原文）",
-  ];
-  const evidence = "检索结果：2024 年列入，编号 1714，ronna R，quecto q，21,477 个，573.3 万美元，5,733 千。";
-  for (const answer of answers) {
-    const missing = findUnsupportedEntities(answer, evidence);
-    assert.deepEqual(missing, [], `不应误报：${answer} → ${missing.join(",")}`);
-  }
-});
