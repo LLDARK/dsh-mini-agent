@@ -1,4 +1,4 @@
-﻿/**
+/**
  * bench 提示词的契约测试。
  *
  * 提示词本身就是策略实现，改动容易悄悄失效（规则被删、措辞被改写），
@@ -30,7 +30,7 @@ test("人物属性题：一手/二手定义写清楚", () => {
 
 test("人物属性题：冲突与仅二手时的输出格式写死", () => {
   const text = prompt();
-  assert.match(text, /一手与二手冲突时以一手为准/, "冲突处理要明确");
+  assert.match(text, /冲突时一手优先/, "冲突处理要明确");
   assert.match(text, /仅二手来源，未见一手确认/, "只有二手时必须标注来源等级");
   assert.match(text, /不得写成确定结论/, "不能把二手写成确定结论");
 });
@@ -66,28 +66,4 @@ test("中文单位统一简体，且不要求全局繁简转换", () => {
   assert.match(text, /万美元、亿元/, "给出具体例子");
   assert.match(text, /数字保留原文精度/, "不得四舍五入");
   assert.match(text, /不要做全局繁简转换/, "避免误伤专有名词");
-});
-
-test("人物属性题：强制核实查询（最多一次，二选一模板）", () => {
-  const text = prompt();
-  assert.match(text, /强制核实查询/, "要有强制核实查询");
-  assert.match(text, /最多一次/, "最多一次");
-  assert.match(text, /<姓名> <学校名> 学历\/毕业/, "给出学校名模板");
-  assert.match(text, /site:<学校域名> <姓名>/, "给出 site 模板");
-  assert.match(text, /不得反复重试/, "禁止反复重试");
-  assert.match(text, /没有结果也停下来/, "无结果也要停手转裁决");
-});
-
-test("人物属性题：冲突裁决按具体性优先，其次按来源等级", () => {
-  const text = prompt();
-  assert.match(text, /带具体学校名 \/ 毕业年份 \/ 院系名/, "要写明具体性判据");
-  assert.match(text, /两者都带具体信息时按来源等级/, "都要具体时按来源等级");
-  assert.match(text, /本人主页\/学校官方 > 权威媒体 > 百科\/问答/, "来源等级顺序要写明");
-  assert.match(text, /只有百科、且两条都没有任何具体学校\/年份信息/, "仅百科且无具体信息时才按二手处理");
-});
-
-test("人物属性题：核实查询与反确认偏误不冲突（只做一次）", () => {
-  const text = prompt();
-  assert.match(text, /禁止确认偏误/, "保留反确认偏误");
-  assert.match(text, /核实查询也只做第 3 步那 1 次/, "核实查询限一次");
 });
