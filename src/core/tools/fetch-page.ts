@@ -194,6 +194,72 @@ function looksLikePdf(url: string): boolean {
   return /\.pdf(?:[?#]|$)/i.test(url);
 }
 
+/** 从 content-type 或 HTML 头部的 meta 里取 charset（小写、去引号）。 */
+export function sniffCharset(head: string, contentType: string): string {
+  const fromHeader = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType)?.[1];
+  if (fromHeader) return fromHeader.toLowerCase();
+  const fromMeta = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(head)?.[1];
+  if (fromMeta) return fromMeta.toLowerCase();
+  const fromEquiv =
+    /<meta[^>]+http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([\w-]+)/i.exec(head)?.[1];
+  return fromEquiv ? fromEquiv.toLowerCase() : "";
+}
+
+function replacementRatio(text: string): number {
+  if (text.length === 0) return 0;
+  let bad = 0;
+  for (const char of text) if (char === "\uFFFD") bad += 1;
+  return bad / text.length;
+}
+
+/** 字节本身是否是合法 UTF-8。GBK 页面通常不合法，据此可以反过来判断声明是否可信。 */
+function isValidUtf8(buffer: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface DecodedHtml {
+  html: string;
+  /** 实际生效的编码；回退时是 "utf-8(fallback)"。 */
+  charset: string;
+  /** 声明与实际不符、解码质量差时为 true。 */
+  suspicious: boolean;
+}
+
+/**
+ * 按声明编码解码 HTML 正文。
+ *
+ * 顺序刻意是「先信字节、再信声明」：中文站里 GBK 页面和「声明 GBK 实际 UTF-8」都存在，
+ * 先用 fatal 的 UTF-8 试解一次——能解通就说明本身就是 UTF-8，忽略错误声明，
+ * 避免按 GBK 解出一屏乱码（那比原来更糟）。
+ */
+export function decodeHtml(buffer: Buffer, contentType: string): DecodedHtml {
+  if (isValidUtf8(buffer)) {
+    return { html: buffer.toString("utf8"), charset: "utf-8", suspicious: false };
+  }
+
+  const charset = sniffCharset(buffer.subarray(0, 4096).toString("latin1"), contentType);
+  if (!charset || /^utf-?8$/i.test(charset)) {
+    // 声明是 UTF-8（或没声明）但字节不合法：只能按 UTF-8 解，替换符会说明问题
+    return { html: buffer.toString("utf8"), charset: "utf-8", suspicious: true };
+  }
+
+  try {
+    const decoded = new TextDecoder(charset).decode(buffer);
+    if (replacementRatio(decoded) > 0.01) {
+      return { html: buffer.toString("utf8"), charset: "utf-8(fallback)", suspicious: true };
+    }
+    return { html: decoded, charset, suspicious: false };
+  } catch {
+    // 不认识的编码标签：回退 UTF-8，并标记可疑
+    return { html: buffer.toString("utf8"), charset: "utf-8(fallback)", suspicious: true };
+  }
+}
+
 function renderDocument(
   url: string,
   title: string,
@@ -263,7 +329,8 @@ export const fetchPageTool: Tool = {
     });
 
     const buffer = Buffer.from(await response.arrayBuffer());
-    const html = buffer.subarray(0, MAX_BYTES).toString("utf8");
+    const decoded = decodeHtml(buffer.subarray(0, MAX_BYTES), response.headers.get("content-type") ?? "");
+    const html = decoded.html;
     const { title, text } = htmlToText(html);
 
     // 被反爬拦住（403/401）或正文短得明显不正常时，换抽取接口再试一次
@@ -290,6 +357,10 @@ export const fetchPageTool: Tool = {
       `STATUS: ${response.status}`,
       `TITLE: ${title || "(无标题)"}`,
       `BYTES: ${buffer.length}`,
+      ...(decoded.charset === "utf-8" ? [] : [`ENCODING: ${decoded.charset}`]),
+      ...(decoded.suspicious
+        ? ["ENCODING_WARNING: 编码声明与实际不符，已按 UTF-8 回退，中文可能不准确；关键数字请换一个来源核对"]
+        : []),
       ...imageLines,
       "---",
       clipped,
