@@ -24,6 +24,7 @@ import type { BenchArgs } from "./args";
 import { buildBenchPrompt } from "./prompt";
 import { buildTrace, serializeTrace, validateTrace } from "./trace";
 import { collectImageAttachments } from "./attachments";
+import { debugEnabled, dumpDebug } from "./debug";
 import { describeFiles } from "./outputs";
 import { ensureAnswer, type BenchOutput, type BenchResult } from "./results";
 
@@ -38,7 +39,7 @@ const FINAL_RESERVE_MS = 55_000;
 /** 模型单次请求超时：必须小于 FINAL_RESERVE_MS，收尾那一轮才来得及。 */
 const MODEL_TIMEOUT_MS = 50_000;
 const DEFAULT_MAX_TURNS = 10;
-const DEFAULT_SEARCH_BUDGET = 10;
+const DEFAULT_SEARCH_BUDGET = 14;
 
 export interface BenchRunOptions {
   args: BenchArgs;
@@ -193,6 +194,19 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     options.cwd,
     run.files.map((file) => file.path).filter((path) => Boolean(path)),
   );
+
+  // 黑匣子：逐题留存「题目 / 答案 / 工具调用」，事后才能复盘为什么错
+  if (debugEnabled()) {
+    const dir = await dumpDebug({
+      prompt: options.args.prompt,
+      answer: ensureAnswer(run.text),
+      tracePath,
+      events: session.all,
+      startedAt,
+      extra: { turns: run.turns, toolCalls: run.toolCalls, reason: run.reason },
+    });
+    if (dir) log(`[bench] 调试记录：${dir}`);
+  }
 
   return {
     result: {

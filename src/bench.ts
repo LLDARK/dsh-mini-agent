@@ -39,14 +39,14 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  // 跑分模式默认**不**读本地 .env：
-  //   1) 平台只授权本题的 --baseurl/--key，本地密钥不该参与；
-  //   2) 新版平台会用临时代理检查 Agent 的对外请求，检测到第三方大模型请求会终止本题，
-  //      而 .env 里的 search/tavily key 会让工具去调外部服务，容易被误判。
-  // 确实需要本地检索后端时显式打开 DSH_BENCH_LOAD_ENV=1。
-  if (process.env.DSH_BENCH_LOAD_ENV === "1") {
+  // 检索后端：读取项目根目录的 .env，只为拿到 Tavily 这类**搜索**服务的 key。
+  // 本地的大模型 key 一律在跑分模式里丢掉——平台的临时凭据只够本题，用本地 key 调
+  // 任何模型都既不合规、也容易被平台判成「第三方大模型请求」。
+  if (process.env.DSH_BENCH_NO_ENV !== "1") {
     loadEnv(".env", PROJECT_ROOT);
   }
+  delete process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_TOOLS_API_KEY;
 
   // 新版平台要求所有出站请求经过它注入的代理，而 Node 的 fetch 默认不读
   // HTTP_PROXY/HTTPS_PROXY，必须靠 NODE_USE_ENV_PROXY=1 打开（由 dsh.exe 启动器注入）。
