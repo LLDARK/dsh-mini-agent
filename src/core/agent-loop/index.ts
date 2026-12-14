@@ -193,7 +193,11 @@ export class AgentLoop {
     let dryRetrievals = 0;
     // 「只搜不抓」检测：连续搜索却没打开任何页面，是"摘要驱动作答"的典型征兆。
     let searchesSinceFetch = 0;
+    /** 距上次「抓取尝试」（含失败）的搜索次数；用于失败后的收敛。 */
+    let searchesSinceLastFetchAttempt = 0;
     let fetchAttempts = 0;
+    /** 成功抓取的次数（ok=true）。 */
+    let fetchedOk = 0;
     let candidates: string[] = [];
     let fetchNudgeSent = false;
     let convergeSent = false;
@@ -332,13 +336,17 @@ export class AgentLoop {
             continue;
           }
           let content: string;
+          let callOk = true;
           try {
-            content = await this.executeTool(call, files, signal);
+            const outcome = await this.executeTool(call, files, signal);
+            content = outcome.content;
+            callOk = outcome.ok;
           } catch (error) {
             // 工具执行期间逃逸出来的异常（日志回调、会话写入、工具实现本身等）：
             // 必须就地补一条失败 result，否则这条 call 就成了孤儿，
             // 回放时会被严格提供商拒绝，宽松提供商则会让模型虚构工具结果。
             content = this.failCall(call, error);
+            callOk = false;
           }
           counts.set(call.name, used + 1);
           toolCalls += 1;
@@ -348,11 +356,14 @@ export class AgentLoop {
           }
           if (call.name === "web_search") {
             searchesSinceFetch += 1;
+            searchesSinceLastFetchAttempt += 1;
             candidates = mergeCandidates(candidates, rankSearchCandidates(content, goal));
           } else if (call.name === "fetch_page" || call.name === "web_fetch") {
             // 只要尝试过抓取就算「抓过」：失败也算，避免抓取失败后还被反复催抓。
             fetchAttempts += 1;
             searchesSinceFetch = 0;
+            searchesSinceLastFetchAttempt = 0;
+            if (callOk) fetchedOk += 1;
           }
         }
 
@@ -393,15 +404,15 @@ export class AgentLoop {
           this.log("[loop] 连续只搜不抓，已提示打开候选页");
         } else if (
           !convergeSent &&
-          fetchAttempts === 0 &&
-          searchesSinceFetch >= SEARCH_ONLY_CONVERGE_THRESHOLD
+          fetchedOk === 0 &&
+          searchesSinceLastFetchAttempt >= SEARCH_ONLY_CONVERGE_THRESHOLD
         ) {
           convergeSent = true;
           this.session.append({
             type: "user.message",
             text:
-              `（系统提示）已经连续搜索 ${searchesSinceFetch} 次却没有打开任何页面。` +
-              "停止更换关键词，用已有信息收尾；若确实还缺关键证据，只允许打开上一条提示里给出的那 1 个候选。",
+              `（系统提示）已经连续搜索 ${searchesSinceLastFetchAttempt} 次、也没有一次成功打开页面。` +
+              "停止更换关键词，直接用已有信息收尾。",
           });
           this.log("[loop] 搜索无抓取达到上限，已提示收敛");
         }
@@ -549,7 +560,11 @@ export class AgentLoop {
     }
   }
 
-  private async executeTool(call: ToolCall, files: WrittenFile[], signal?: AbortSignal): Promise<string> {
+  private async executeTool(
+    call: ToolCall,
+    files: WrittenFile[],
+    signal?: AbortSignal,
+  ): Promise<{ content: string; ok: boolean }> {
     if (this.guard.observe(call)) {
       // 拦截文案必须可操作：告诉它是第几次、为什么可能合理、以及不要靠换路径写法绕。
       // 与 forgetDropped 的语义保持一致——「压缩后首次会放行」这句是有代码保证的。
@@ -562,7 +577,7 @@ export class AgentLoop {
         "拿不到原文时，基于已有信息给出结论，并明确说明缺哪些文件。";
       this.session.append({ type: "tool.result", callId: call.id, name: call.name, ok: false, content });
       this.log(`[tool] ${call.name} 同参第 ${times} 次调用，已拦截`);
-      return content;
+      return { content, ok: false };
     }
 
     this.log(`[tool] → ${call.name} ${summarizeArgs(call.name, call.arguments)}`);
@@ -604,7 +619,7 @@ export class AgentLoop {
       content: result.content,
     });
     this.log(`[tool] ← ${call.name} ${result.ok ? "ok" : "failed"} ${result.content.length} 字符`);
-    return result.content;
+    return { content: result.content, ok: result.ok };
   }
 
   /** 中断后不再执行剩余调用，但必须补一条 tool.result，保证 callId 成对闭合。 */

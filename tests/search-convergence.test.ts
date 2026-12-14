@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 「只搜不抓」收敛机制（task 1/2/3）回归测试。
  *
  * 现场：Q5 那次 10 次 web_search、0 次 fetch_page，全程只读摘要就下结论。
@@ -85,7 +85,7 @@ function nudges(session: Session, marker: string): string[] {
 }
 
 const HINT_MARK = "只挑 1 个高价值候选";
-const CONVERGE_MARK = "却没有打开任何页面";
+const CONVERGE_MARK = "停止更换关键词，直接用已有信息收尾";
 const VERIFY_MARK = "要么打开 1 个候选页核验后重答";
 
 test("候选排序：排除百科/字典/问答，正文页排在首页前", () => {
@@ -213,4 +213,43 @@ test("提示词与注入文本都不含任何具体题目词", () => {
   }
   assert.match(prompt, /只搜不抓等于没查/, "应有通用规则");
   assert.match(prompt, /仅二手摘要，未核实/, "应给出标注口径");
+});
+test("抓取失败后继续搜索 5 次：触发收敛且只一次", async () => {
+  const steps = [
+    callTool("f1", "fetch_page", { url: "https://www.example.org/news/2026/report.html" }),
+    ...Array.from({ length: 5 }, (_, i) => callTool(`s${i}`, "web_search", { query: `q${i}` })),
+    say("答案：蓝色小调"),
+    say("答案：蓝色小调（仅二手摘要，未核实）"),
+  ];
+  const { loop, session } = makeLoop("", steps, { fetchOk: false });
+  await loop.run("蓝色小调 是什么");
+
+  assert.equal(nudges(session, CONVERGE_MARK).length, 1, "失败后仍要继续收敛，且只发一次");
+  assert.equal(nudges(session, HINT_MARK).length, 0, "已经尝试过抓取，不再催抓候选");
+});
+
+test("抓取成功后不触发收敛提示", async () => {
+  const steps = [
+    callTool("f1", "fetch_page", { url: "https://www.example.org/news/2026/report.html" }),
+    ...Array.from({ length: 6 }, (_, i) => callTool(`s${i}`, "web_search", { query: `q${i}` })),
+    say("答案：蓝色小调"),
+  ];
+  const { loop, session } = makeLoop("", steps, { fetchOk: true });
+  await loop.run("蓝色小调 是什么");
+
+  assert.equal(nudges(session, CONVERGE_MARK).length, 0, "成功抓过就不再收敛");
+});
+
+test("抓取尝试会清零计数：失败后 4 次搜索不触发收敛", async () => {
+  const steps = [
+    ...Array.from({ length: 4 }, (_, i) => callTool(`a${i}`, "web_search", { query: `a${i}` })),
+    callTool("f1", "fetch_page", { url: "https://www.example.org/news/2026/report.html" }),
+    ...Array.from({ length: 4 }, (_, i) => callTool(`b${i}`, "web_search", { query: `b${i}` })),
+    say("答案：蓝色小调"),
+    say("答案：蓝色小调（仅二手摘要，未核实）"),
+  ];
+  const { loop, session } = makeLoop("", steps, { fetchOk: false });
+  await loop.run("蓝色小调 是什么");
+
+  assert.equal(nudges(session, CONVERGE_MARK).length, 0, "抓取尝试后计数清零，4 次搜索不该收敛");
 });
