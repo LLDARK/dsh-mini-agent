@@ -120,6 +120,8 @@ export class AgentLoop {
   private readonly deliverables: boolean;
   private readonly saturationNudge: boolean;
   private readonly rejectGiveUp: boolean;
+  /** 单个站点连续失败次数：用于在失败结果里提示「别再换路径重试」。 */
+  private readonly hostFailures = new Map<string, number>();
   /** 日志回调抛异常被吞掉的次数。观测用：兜底行为不变，但不再完全静默。 */
   private droppedLogs = 0;
   /** 本次运行已经用掉的检索次数，写进系统提示词里让模型自己配平。 */
@@ -172,6 +174,7 @@ export class AgentLoop {
     // 死循环判定只对「本次目标」有效。交互模式下 agent 实例被复用，
     // 不清空的话上一轮的调用签名会残留，新问题第一次同样调用就被当成重复拦掉。
     this.guard.reset();
+    this.hostFailures.clear();
     this.searchesUsed = 0;
 
     let turns = 0;
@@ -503,6 +506,24 @@ export class AgentLoop {
       signal,
     });
 
+    // 同一个站点连续失败就不要再来回换路径了：在失败结果里直接给出指令。
+    // 只加在失败结果上，成功一次即清零；hint 是给模型看的，不该进最终答案。
+    const host = hostOfCall(call);
+    if (host) {
+      if (result.ok) {
+        this.hostFailures.delete(host);
+      } else {
+        const failures = (this.hostFailures.get(host) ?? 0) + 1;
+        this.hostFailures.set(host, failures);
+        if (failures >= HOST_FAILURE_HINT_THRESHOLD) {
+          result.content +=
+            `\n[hint] ${host} 已连续失败 ${failures} 次：停止在该站点换路径/换参数重试，` +
+            "改用其他来源，或直接用已有信息收尾。";
+          this.log(`[tool] ${host} 连续失败 ${failures} 次，已提示换源`);
+        }
+      }
+    }
+
     // 写文件成功就把可直接点击的链接记下来，最后由 CLI 兜底展示
     if (call.name === "write_file" && result.ok) {
       const url = String(result.meta?.url ?? "");
@@ -772,6 +793,22 @@ export function buildSearchLinks(goal: string): SuggestedLink[] {
     { label: "B 站搜索", url: `https://search.bilibili.com/all?keyword=${q}` },
     { label: "抖音搜索", url: `https://www.douyin.com/search/${q}` },
   ];
+}
+
+/** 同一站点连续失败到第几次，开始在结果里提示换源。 */
+const HOST_FAILURE_HINT_THRESHOLD = 2;
+
+/** 从工具参数里取 URL 的 host；不是网络请求类调用返回空串。 */
+function hostOfCall(call: ToolCall): string {
+  try {
+    const parsed = JSON.parse(call.arguments) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "";
+    const url = (parsed as Record<string, unknown>).url;
+    if (typeof url !== "string" || !url.trim()) return "";
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
 /** 工具参数摘要：长内容写文件只显示路径+字数，避免整段正文刷屏终端。 */
