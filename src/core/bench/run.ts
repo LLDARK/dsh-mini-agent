@@ -18,7 +18,8 @@ import { DeepSeekProvider } from "../llm/client";
 import { Session } from "../session";
 import { ToolRegistry } from "../tools/registry";
 import { fetchPageTool } from "../tools/fetch-page";
-import { listDirTool, readFileTool, writeFileTool } from "../tools/fs-tools";
+import { extractLinksTool } from "../tools/extract-links";
+import { readFileTool, writeFileTool } from "../tools/fs-tools";
 import { webSearchTool } from "../tools/web-search";
 import type { BenchArgs } from "./args";
 import { buildBenchPrompt } from "./prompt";
@@ -73,14 +74,18 @@ export function modelCandidates(args: BenchArgs): string[] {
   return [...new Set(list)];
 }
 
-/** 跑分模式的工具集：只要能查资料 + 写文件。图片搜索这类交互工具不注册，省 token 也省误判。 */
+/**
+ * 跑分模式的工具集：查资料（搜索 / 抓正文 / 抽链接）+ 写文件。
+ * 不注册 list_dir：跑分没有浏览本地目录的需求，留着只会诱导模型误读工作区；
+ * 也不注册 image_search / web_fetch：交互专用，省 token 也省误判。
+ */
 export function createBenchRegistry(): ToolRegistry {
   return new ToolRegistry({ defaultTimeoutMs: 20_000 })
     .register(webSearchTool)
     .register(fetchPageTool)
+    .register(extractLinksTool)
     .register(writeFileTool)
-    .register(readFileTool)
-    .register(listDirTool);
+    .register(readFileTool);
 }
 
 function taskTimeoutMs(): number {
