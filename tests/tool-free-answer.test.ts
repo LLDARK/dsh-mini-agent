@@ -88,7 +88,7 @@ test("纯计算/纯数字答案不误伤", async () => {
   assert.equal(result.text, "1 + 1 = 2");
 });
 
-test("交互模式（未开启该开关）不触发", async () => {
+test("显式关闭 toolFreeGuard（旧交互口径）时不触发", async () => {
   const { loop, session } = makeLoop([say("10^27 对应 ronna，符号 R。")]);
   const result = await loop.run("10^27 对应哪个词头");
   assert.equal(nudges(session).length, 0);

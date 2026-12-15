@@ -3,14 +3,21 @@
  *
  * 把「会话 + 工具 + 模型 + 循环」装配成一个对象，外部（CLI、测试、将来的爬虫任务脚本）
  * 只需要 createAgent(...).run(目标)，不关心内部有几个模块。
+ *
+ * 默认走 **crawler 口径**：与跑分同一套工具面、预算与门禁、同一份提示词。
+ * 本地交互因此成为「跑分预演」；需要旧式的宽松交互时显式传 profile: "default"。
  */
 import { join } from "node:path";
 import { AgentLoop, type RunResult } from "../agent-loop";
+import { buildBenchPrompt } from "../bench/prompt";
+import { CRAWLER_PROFILE, createCrawlerRegistry } from "../crawler-profile";
 import { DeepSeekProvider } from "../llm/client";
 import { ScriptedProvider, type ScriptStep } from "../llm/scripted";
 import { Session } from "../session";
 import { createDefaultRegistry } from "../tools";
 import type { LlmProvider } from "../types";
+
+export type AgentProfile = "crawler" | "default";
 
 export interface CreateAgentOptions {
   workspace?: string;
@@ -19,6 +26,8 @@ export interface CreateAgentOptions {
   sessionDir?: string;
   maxTurns?: number;
   log?: (line: string) => void;
+  /** crawler（默认）= 跑分口径；default = 旧的宽松交互口径。 */
+  profile?: AgentProfile;
 }
 
 export interface Agent {
@@ -35,16 +44,47 @@ export function createAgent(options: CreateAgentOptions = {}): Agent {
     workspace,
   });
 
+  const profile = options.profile ?? "crawler";
+
+  if (profile === "default") {
+    const loop = new AgentLoop({
+      provider: options.provider ?? createProvider("deepseek"),
+      registry: createDefaultRegistry(),
+      session,
+      workspace,
+      maxTurns: options.maxTurns,
+      log: options.log,
+    });
+    return { session, run: (goal, signal) => loop.run(goal, signal) };
+  }
+
   const loop = new AgentLoop({
     provider: options.provider ?? createProvider("deepseek"),
-    registry: createDefaultRegistry(),
+    registry: createCrawlerRegistry(),
     session,
     workspace,
-    maxTurns: options.maxTurns,
+    maxTurns: options.maxTurns ?? CRAWLER_PROFILE.maxTurns,
+    searchBudget: CRAWLER_PROFILE.searchBudget,
+    maxInputTokens: CRAWLER_PROFILE.maxInputTokens,
+    keepRecentMessages: CRAWLER_PROFILE.keepRecentMessages,
+    toolFreeGuard: CRAWLER_PROFILE.toolFreeGuard,
+    rejectGiveUp: CRAWLER_PROFILE.rejectGiveUp,
+    deliverables: CRAWLER_PROFILE.deliverables,
     log: options.log,
+    // 与跑分共用同一份提示词：取证规则、答案口径、预算说明都一致
+    systemPrompt: (context) =>
+      buildBenchPrompt({
+        workspace,
+        tools: context.tools,
+        maxTurns: context.maxTurns,
+        model: context.model,
+        searchesUsed: context.searchesUsed,
+        searchBudget: CRAWLER_PROFILE.searchBudget,
+        ...(context.deadlineAt !== undefined ? { deadlineAt: context.deadlineAt } : {}),
+      }),
   });
 
-  return { session, run: (goal: string, signal?: AbortSignal) => loop.run(goal, signal) };
+  return { session, run: (goal, signal) => loop.run(goal, signal) };
 }
 
 export function createProvider(kind: "deepseek" | "scripted", steps: ScriptStep[] = []): LlmProvider {

@@ -16,14 +16,16 @@ interface CliOptions {
   workspace: string;
   sessionId?: string;
   maxTurns: number;
+  /** crawler（默认）= 跑分口径；default = 旧的宽松交互口径。 */
+  profile: "crawler" | "default";
 }
 
 function parseArgs(argv: string[]): CliOptions {
   // 轮数给足：复杂调研常常要「搜 → 读原文 → 补搜 → 再核对」，12 轮会在半路被截断。
-  const options: CliOptions = { workspace: process.cwd(), maxTurns: envInt("KUN_MAX_TURNS", 20) };
+  const options: CliOptions = { workspace: process.cwd(), maxTurns: envInt("KUN_MAX_TURNS", 20), profile: "crawler" };
 
   // 这些选项后面跟一个值，值不能被当成任务目标
-  const VALUE_OPTIONS = new Set(["--task", "--workspace", "--session", "--max-turns"]);
+  const VALUE_OPTIONS = new Set(["--task", "--workspace", "--session", "--max-turns", "--profile"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -50,6 +52,10 @@ function parseArgs(argv: string[]): CliOptions {
         break;
       case "--max-turns":
         options.maxTurns = Number(next ?? options.maxTurns);
+        i += 1;
+        break;
+      case "--profile":
+        options.profile = next === "default" ? "default" : "crawler";
         i += 1;
         break;
       case "-h":
@@ -86,6 +92,8 @@ async function main(): Promise<void> {
     workspace: options.workspace,
     sessionId: options.sessionId,
     maxTurns: options.maxTurns,
+    // 默认与跑分同口径（工具面/预算/门禁/提示词）；--profile default 退回旧交互
+    profile: options.profile,
     log: (line) => ui.agentLog(line),
   });
 

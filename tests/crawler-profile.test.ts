@@ -1,0 +1,46 @@
+/**
+ * 爬虫口径（crawler profile）与跑分口径必须一致：
+ * 本地交互是跑分预演，工具面/预算/门禁都不能漂。
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createBenchRegistry } from "../src/core/bench/run";
+import { CRAWLER_PROFILE, CRAWLER_TOOLS, createCrawlerRegistry } from "../src/core/crawler-profile";
+import { createDefaultRegistry } from "../src/core/tools";
+
+const namesOf = (registry: ReturnType<typeof createCrawlerRegistry>) =>
+  registry.schemas().map((schema) => schema.name).sort();
+
+test("交互与跑分的工具面完全一致（五个默认工具）", () => {
+  const interactive = namesOf(createCrawlerRegistry());
+  const bench = namesOf(createBenchRegistry());
+  assert.deepEqual(interactive, bench, "交互与跑分工具面必须一致");
+  assert.deepEqual(interactive, [...CRAWLER_TOOLS].sort());
+});
+
+test("默认不暴露 image_search / web_fetch / list_dir，但仍可按需开启", () => {
+  const defaults = namesOf(createCrawlerRegistry());
+  for (const tool of ["image_search", "web_fetch", "list_dir"]) {
+    assert.equal(defaults.includes(tool), false, `${tool} 不应默认暴露`);
+  }
+  const opened = namesOf(createCrawlerRegistry({ allow: ["image_search", "web_fetch", "list_dir"] }));
+  for (const tool of ["image_search", "web_fetch", "list_dir"]) {
+    assert.equal(opened.includes(tool), true, `${tool} 应可显式开启`);
+  }
+  // 旧的全量注册表仍然保留这些工具
+  const legacy = createDefaultRegistry().schemas().map((schema) => schema.name);
+  for (const tool of ["image_search", "web_fetch", "list_dir"]) {
+    assert.equal(legacy.includes(tool), true, `代码里必须保留 ${tool}`);
+  }
+});
+
+test("预算与门禁与 bench 一致", () => {
+  assert.equal(CRAWLER_PROFILE.maxInputTokens, 80_000);
+  assert.equal(CRAWLER_PROFILE.keepRecentMessages, 16);
+  assert.equal(CRAWLER_PROFILE.maxTurns, 20);
+  assert.equal(CRAWLER_PROFILE.searchBudget, 16);
+  assert.equal(CRAWLER_PROFILE.toolFreeGuard, true);
+  assert.equal(CRAWLER_PROFILE.rejectGiveUp, true);
+  assert.equal(CRAWLER_PROFILE.deliverables, false);
+});

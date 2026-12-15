@@ -17,6 +17,7 @@ import { AgentLoop } from "../agent-loop";
 import { DeepSeekProvider } from "../llm/client";
 import { Session } from "../session";
 import { ToolRegistry } from "../tools/registry";
+import { createCrawlerRegistry } from "../crawler-profile";
 import { fetchPageTool } from "../tools/fetch-page";
 import { extractLinksTool } from "../tools/extract-links";
 import { readFileTool, writeFileTool } from "../tools/fs-tools";
@@ -80,12 +81,8 @@ export function modelCandidates(args: BenchArgs): string[] {
  * 也不注册 image_search / web_fetch：交互专用，省 token 也省误判。
  */
 export function createBenchRegistry(): ToolRegistry {
-  return new ToolRegistry({ defaultTimeoutMs: 20_000 })
-    .register(webSearchTool)
-    .register(fetchPageTool)
-    .register(extractLinksTool)
-    .register(writeFileTool)
-    .register(readFileTool);
+  // 与本地交互共用同一份工具面定义，避免两处漂移
+  return createCrawlerRegistry();
 }
 
 function taskTimeoutMs(): number {
