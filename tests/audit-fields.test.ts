@@ -53,7 +53,7 @@ test("系统提示写入时会标 origin=system，工具结果带 durationMs", a
 
   await loop.run("查一个事实");
 
-  const nudges = session.filter("user.message").filter((event) => event.text.startsWith("（系统提示）"));
+  const nudges = session.filter("user.message").filter((event) => event.text.startsWith("（系统"));
   assert.ok(nudges.length >= 1, "应有系统提示");
   assert.ok(nudges.every((event) => event.origin === "system"), "系统提示必须标 origin=system");
 

@@ -61,7 +61,7 @@ export class Session {
     // 系统提示（打回/收敛/追责）在事件流里也是 user.message，这里统一打标，
     // 供审计区分「用户说的」与「系统注入的」。投影与上下文不受影响。
     const normalized =
-      draft.type === "user.message" && draft.origin === undefined && draft.text.startsWith("（系统提示）")
+      draft.type === "user.message" && draft.origin === undefined && draft.text.startsWith("（系统")
         ? { ...draft, origin: "system" as const }
         : draft;
     const event = {

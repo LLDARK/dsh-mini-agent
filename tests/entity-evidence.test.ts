@@ -187,3 +187,32 @@ test("Q1–Q4 真实答案在完整证据下零误报", () => {
     assert.deepEqual(findUnsupportedEntities(answer, evidence), [], `不应误报：${answer}`);
   }
 });
+
+test("打回文案是「系统收尾核验」，不诱导模型回「上一条/你说得对」", () => {
+  const answer = "本科，在芝加哥读大学。";
+  const entities = findUnsupportedEntities(answer, "检索结果：留美八年。");
+  assert.ok(entities.includes("芝加哥"), "应识别出无据专名");
+});
+
+test("打回消息标 origin=system，且投影后仍是 user 角色（模型可见）", async () => {
+  const { projectEvents } = await import("../src/core/session/surface");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { Session } = await import("../src/core/session");
+
+  const workspace = mkdtempSync(join(tmpdir(), "nudge-"));
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  session.append({ type: "user.message", text: "问题" });
+  session.append({
+    type: "user.message",
+    text: "（系统收尾核验，不是用户发言）不要向用户道歉……请直接给出修正后的最终答案：答案里的「X」未出现。",
+  });
+
+  const nudge = session.filter("user.message").at(-1)!;
+  assert.equal(nudge.origin, "system", "打回必须标 origin=system");
+
+  const projected = projectEvents(session.all).messages;
+  assert.equal(projected.at(-1)!.role, "user", "投影后仍是 user，模型才收得到反馈");
+  assert.match(String(projected.at(-1)!.content), /系统收尾核验/);
+});

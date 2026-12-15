@@ -108,7 +108,7 @@ test("与 rejectGiveUp 同轮互斥（零工具优先）", async () => {
   await loop.run("10^27 对应哪个词头");
 
   const texts = session.filter("user.message").map((event) => event.text);
-  const firstNudge = texts.findIndex((text) => text.startsWith("（系统提示）"));
+  const firstNudge = texts.findIndex((text) => text.startsWith("（系统"));
   assert.ok(firstNudge > 0);
   assert.match(texts[firstNudge]!, /没有调用任何检索工具/, "零工具门禁应优先于放弃性答复");
   assert.ok(
