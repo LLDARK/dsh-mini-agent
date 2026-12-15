@@ -921,7 +921,7 @@ function deliverableHint(missing: Deliverable[]): string {
       todo.push("图片链接必须是可直接打开的图片直链，不要另给平台搜索页");
     } else {
       todo.push(
-        "给出能点开的地址：有直链就给最相关的 2~3 条；一条都没有才给该平台的搜索页（如 https://search.bilibili.com/all?keyword=关键词）",
+        "给出能点开的地址：有直链就给最相关的 2~3 条；一条都没有才给该平台的搜索页（形如 `https://<平台域名>/search?keyword=<关键词>`）",
       );
     }
   }
