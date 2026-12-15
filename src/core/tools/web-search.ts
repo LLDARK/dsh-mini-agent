@@ -230,6 +230,71 @@ async function searchFusion(
   return { hits: hits.slice(0, count), used, failed };
 }
 
+/**
+ * 给搜索结果标一个中性的来源等级，帮模型区分"官方/媒体/二手"。
+ *
+ * 只看 URL 的通用特征，不维护域名白名单，也不改变任何排序：
+ *   [官方] 学校/政府域名，或能确认是个人账号页的路径
+ *   [媒体] 新闻域名或新闻路径
+ *   [二手] 百科、问答、聚合站
+ *   其他   （企业官网、博客、视频页、论坛等）不打标签
+ * 标签只是信息，不是指令；判不准时宁可留空。
+ */
+export function classifySource(url: string): "" | "[官方]" | "[媒体]" | "[二手]" {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "";
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  const hostPath = `${host}${path}`;
+
+  // 个人账号页优先判定，避免知乎个人主页被整体归成二手
+  const personal =
+    /(^|\.)x\.com\/[^/]+\/status\//.test(hostPath) ||
+    /(^|\.)twitter\.com\/[^/]+\/status\//.test(hostPath) ||
+    /(^|\.)weibo\.com\/u\//.test(hostPath) ||
+    /(^|\.)zhihu\.com\/people\//.test(hostPath);
+  if (personal) return "[官方]";
+
+  const secondParty =
+    /(^|\.)baike\.baidu\.com$/.test(host) ||
+    /(^|\.)wapbaike\.baidu\.com$/.test(host) ||
+    /(^|\.)baike\.so\.com$/.test(host) ||
+    /(^|\.)zhidao\.baidu\.com$/.test(host) ||
+    /(^|\.)tieba\.baidu\.com$/.test(host) ||
+    /(^|\.)wikipedia\.org$/.test(host) ||
+    /(^|\.)zhihu\.com$/.test(host) ||
+    /(^|\.)so\.com$/.test(host) ||
+    /(^|\.)wenwen\.sogou\.com$/.test(host) ||
+    /(^|\.)douban\.com$/.test(host) ||
+    /(^|\.)ask\./.test(host);
+  if (secondParty) return "[二手]";
+
+  if (/(^|\.)(edu|edu\.cn|ac\.cn|gov|gov\.cn)$/.test(host)) return "[官方]";
+
+  if (/(^|\.)news\./.test(host) || /daily/.test(host) || /times/.test(host) || /\/news\//.test(path)) {
+    return "[媒体]";
+  }
+  return "";
+}
+
+/** 单条结果的文本块：标题行前加来源标签（判定不出就不加）。 */
+export function formatHit(index: number, hit: { url: string; title?: string; backend: string; site_name?: string; date?: string; snippet?: string; content?: string }): string {
+  const label = classifySource(hit.url);
+  return [
+    `[${index}] ${label ? `${label} ` : ""}${hit.title || "(无标题)"}`,
+    `URL: ${hit.url}`,
+    `来源: ${hit.backend}${hit.site_name ? ` / ${hit.site_name}` : ""}${hit.date ? `   日期: ${hit.date}` : ""}`,
+    `摘要: ${hit.snippet ?? ""}`,
+    hit.content ? `正文: ${hit.content.slice(0, 1200)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export const webSearchTool: Tool = {
   schema: {
     name: "web_search",
@@ -291,15 +356,7 @@ export const webSearchTool: Tool = {
       const content = [
         `后端: ${used.join(" + ")}${failed.length ? `（失败: ${failed.join("; ")}）` : ""}`,
         "",
-        ...hits.map((hit, i) =>
-          [
-            `[${i + 1}] ${hit.title || "(无标题)"}`,
-            `URL: ${hit.url}`,
-            `来源: ${hit.backend}${hit.site_name ? ` / ${hit.site_name}` : ""}${hit.date ? `   日期: ${hit.date}` : ""}`,
-            `摘要: ${hit.snippet}`,
-            hit.content ? `正文: ${hit.content.slice(0, 1200)}` : "",
-          ].filter(Boolean).join("\n"),
-        ),
+        ...hits.map((hit, i) => formatHit(i + 1, hit)),
       ].join("\n\n");
 
       return {
