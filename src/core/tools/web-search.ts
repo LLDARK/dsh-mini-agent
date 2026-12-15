@@ -295,6 +295,17 @@ export function formatHit(index: number, hit: { url: string; title?: string; bac
     .join("\n");
 }
 
+/**
+ * 单次搜索返回条数：默认 5，最多 10。
+ *
+ * 条数直接决定返回长度（count=20 曾一次返回 29k 字符），而多出来的结果大多是
+ * 重复或噪声。钳到 10 是「召回够用 + token 可控」的折中；需要更多时应该换关键词。
+ */
+export function clampSearchCount(raw: unknown): number {
+  const value = Number(raw ?? 5);
+  if (!Number.isFinite(value)) return 5;
+  return Math.min(10, Math.max(1, Math.floor(value)));
+}
 export const webSearchTool: Tool = {
   schema: {
     name: "web_search",
@@ -307,7 +318,7 @@ export const webSearchTool: Tool = {
           type: "string",
           description: "搜索词，1-128 个字符。支持 site:、-、\"精确短语\"、after:、before: 等语法。",
         },
-        count: { type: "number", description: "返回结果条数，1-50，默认 5。" },
+        count: { type: "number", description: "返回结果条数，1-10，建议 5（调大只会让返回更长，不保证更准）。" },
         backend: {
           type: "string",
           enum: ["bing", "deepseek", "tavily", "fusion"],
@@ -322,7 +333,7 @@ export const webSearchTool: Tool = {
   async run(args, ctx): Promise<ToolResult> {
     const query = String(args.query ?? "").trim();
     if (!query) return { ok: false, content: "query 不能为空" };
-    const count = Math.min(50, Math.max(1, Number(args.count ?? 5)));
+    const count = clampSearchCount(args.count);
     const requested = String(args.backend ?? process.env.SEARCH_BACKEND ?? "fusion").toLowerCase();
 
     // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 40 秒本地兜底。

@@ -57,3 +57,12 @@ test("格式：标签放标题行开头，其余字段不变", () => {
   const plain = formatHit(2, { url: "https://www.bilibili.com/video/BV1", title: "视频", backend: "tavily", snippet: "x" });
   assert.match(plain, /^\[2\] 视频\nURL: /, "判不出等级时标题前不加多余字符");
 });
+test("搜索条数钳位：默认 5、上限 10、下限 1", async () => {
+  const { clampSearchCount } = await import("../src/core/tools/web-search");
+  assert.equal(clampSearchCount(undefined), 5, "缺省 5");
+  assert.equal(clampSearchCount(20), 10, "count=20 应被钳到 10");
+  assert.equal(clampSearchCount(0), 1, "count=0 应被钳到 1");
+  assert.equal(clampSearchCount(3), 3);
+  assert.equal(clampSearchCount("abc"), 5, "非法值回落默认");
+  assert.equal(clampSearchCount(7.9), 7, "取整");
+});
