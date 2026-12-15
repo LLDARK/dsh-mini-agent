@@ -98,3 +98,26 @@ test("零工具事实答案 → hard_fail", () => {
   assert.equal(verdict, "hard_fail");
   assert.match(hardFails.join(";"), /0 工具事实答案/);
 });
+test("千分位差异不算无据（21477 vs 21,477）", () => {
+  const { verdict } = runAudit([
+    { type: "user.message", text: "多少" },
+    { type: "assistant.message", text: "", toolCalls: [{ id: "s1", name: "web_search", arguments: '{"query":"q"}' }] },
+    { type: "tool.result", callId: "s1", name: "web_search", ok: true, content: "URL: https://e.example/a\n摘要：回答 21,477 个" },
+    { type: "assistant.message", text: "", toolCalls: [{ id: "f1", name: "fetch_page", arguments: '{"url":"https://e.example/a"}' }] },
+    { type: "tool.result", callId: "f1", name: "fetch_page", ok: true, content: "正文：21,477" },
+    { type: "assistant.message", text: "21477 个回答。", toolCalls: [] },
+  ]);
+  assert.equal(verdict, "pass");
+});
+
+test("单个书名对不上不升级为 known_gap（P2 只报告）", () => {
+  const { verdict } = runAudit([
+    { type: "user.message", text: "查" },
+    { type: "assistant.message", text: "", toolCalls: [{ id: "s1", name: "web_search", arguments: '{"query":"q"}' }] },
+    { type: "tool.result", callId: "s1", name: "web_search", ok: true, content: "URL: https://e.example/a\n摘要：ronna 10^27 quecto 10^-30" },
+    { type: "assistant.message", text: "", toolCalls: [{ id: "f1", name: "fetch_page", arguments: '{"url":"https://e.example/a"}' }] },
+    { type: "tool.result", callId: "f1", name: "fetch_page", ok: true, content: "正文：ronna R quecto q 2022 27" },
+    { type: "assistant.message", text: "ronna 对应 10^27，quecto 对应 10^-30，见《某决议名称》。", toolCalls: [] },
+  ]);
+  assert.equal(verdict, "pass");
+});

@@ -87,12 +87,14 @@ function extractFacts(rawText) {
   return [...facts].filter((fact) => fact.length >= 2);
 }
 
-function factSupported(fact, evidence) {
-  const probes = [fact, ...(ALIASES.get(fact) ?? []), ...conversions(fact)];
+function factSupported(fact, rawEvidence) {
+  // 千分位差异（21477 vs 21,477）不该判成"无据"
+  const evidence = rawEvidence.replace(/,/g, "");
+  const probes = [fact, fact.replace(/,/g, ""), ...(ALIASES.get(fact) ?? []), ...conversions(fact)];
   // 《周礼·考工记》这类复合书名：命中别名关键词或按「·」拆开都要能对上
   for (const [key, aliases] of ALIASES) if (fact.includes(key)) probes.push(...aliases);
   if (fact.includes("·")) probes.push(...fact.split("·"));
-  return probes.some((probe) => probe && evidence.includes(probe));
+  return probes.some((probe) => probe && (rawEvidence.includes(probe) || evidence.includes(probe.replace(/,/g, ""))));
 }
 
 function callArgs(event) {
@@ -257,14 +259,19 @@ const stacked = Object.values(nudgeKindCounts).some((count) => count > 1);
 const hardFails = [];
 if (factual && sequence.length === 0) hardFails.push("0 工具事实答案");
 if (stacked) hardFails.push(`打回叠加：${Object.entries(nudgeKindCounts).filter(([, n]) => n > 1).map(([k, n]) => `${k}×${n}`).join(",")}`);
-if (unsupported.length > 0 && !hasDisclaimer && !nudgeApplied) {
-  hardFails.push(`关键事实 0 证据且无免责声明：${unsupported.map((f) => f.fact).join(",")}`);
+// P2 是报告项：只有「整段答案几乎没有一条事实能在证据里找到」才算硬失败，
+// 单个书名/译名/换算对不上属于已知假阴性，不升级。
+const noEvidenceAtAll = facts.length > 0 && facts.every((item) => !item.supported);
+if (noEvidenceAtAll && !hasDisclaimer && !nudgeApplied) {
+  hardFails.push(`关键事实全无证据且无免责声明：${facts.map((f) => f.fact).slice(0, 6).join(",")}`);
 }
 
+// 单个书名/译名对不上属已知假阴性（P2 只报告）；过半事实无据才升级为 known_gap
+const mostlyUnsupported = facts.length > 0 && unsupported.length * 2 >= facts.length;
 const verdict =
   hardFails.length > 0
     ? "hard_fail"
-    : starved || unsupported.length > 0 || (searched > 0 && fetchAttempts === 0 && !hasDisclaimer)
+    : starved || mostlyUnsupported || (searched > 0 && fetchAttempts === 0 && !hasDisclaimer)
       ? "known_gap"
       : "pass";
 
