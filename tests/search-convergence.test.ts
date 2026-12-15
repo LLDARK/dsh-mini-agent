@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { AgentLoop, mergeCandidates, rankSearchCandidates } from "../src/core/agent-loop";
+import { AgentLoop, mergeCandidates, pickBestCandidate, rankSearchCandidates } from "../src/core/agent-loop";
 import { buildBenchPrompt } from "../src/core/bench/prompt";
 import { ScriptedProvider, callTool, say } from "../src/core/llm/scripted";
 import { Session } from "../src/core/session";
@@ -89,7 +89,7 @@ const CONVERGE_MARK = "停止更换关键词，直接用已有信息收尾";
 const VERIFY_MARK = "要么打开 1 个候选页核验后重答";
 
 test("候选排序：排除百科/字典/问答，正文页排在首页前", () => {
-  const urls = rankSearchCandidates(searchContent(NEUTRAL_HITS), "蓝色小调 的研究");
+  const urls = rankSearchCandidates(searchContent(NEUTRAL_HITS), "蓝色小调 的研究").map((c) => c.url);
   assert.equal(urls[0], "https://www.example.org/news/2026/report.html", "正文页应排第一");
   assert.ok(!urls.some((url) => url.includes("baike")), "百科要排除");
   assert.ok(!urls.some((url) => url.includes("zdic")), "字典要排除");
@@ -104,13 +104,14 @@ test("候选排序：含题面关键词的页面获得更高优先级", () => {
     { title: "普通新闻", url: "https://a.example.org/news/1.html", snippet: "无关内容" },
     { title: "相关新闻", url: "https://b.example.org/news/2.html", snippet: "讨论了蓝色小调这一说法" },
   ];
-  const urls = rankSearchCandidates(searchContent(hits), "蓝色小调 的出处");
+  const urls = rankSearchCandidates(searchContent(hits), "蓝色小调 的出处").map((c) => c.url);
   assert.equal(urls[0], "https://b.example.org/news/2.html");
 });
 
 test("候选池封顶生效", () => {
-  const found = Array.from({ length: 8 }, (_, i) => `https://x.example.org/a/${i}.html`);
-  const merged = mergeCandidates(Array.from({ length: 6 }, (_, i) => `https://y.example.org/b/${i}.html`), found);
+  const found = Array.from({ length: 8 }, (_, i) => ({ url: `https://x.example.org/a/${i}.html`, score: i, firstSeen: i }));
+  const existing = Array.from({ length: 6 }, (_, i) => ({ url: `https://y.example.org/b/${i}.html`, score: i, firstSeen: i }));
+  const merged = mergeCandidates(existing, found);
   assert.equal(merged.length, 10, "去重后最多保留 10 个");
 });
 
@@ -252,4 +253,40 @@ test("抓取尝试会清零计数：失败后 4 次搜索不触发收敛", async
   await loop.run("蓝色小调 是什么");
 
   assert.equal(nudges(session, CONVERGE_MARK).length, 0, "抓取尝试后计数清零，4 次搜索不该收敛");
+});
+
+test("先入池的媒体候选不会压住后续更高分的官方候选", () => {
+  // 第一轮：只有媒体页（先入池，分数低）
+  const media = [
+    { url: "https://news.example.com/article/1", score: 5, firstSeen: 0 },
+    { url: "https://other.example.com/x", score: 0, firstSeen: 1 },
+  ];
+  // 第二轮：出现官方候选（分数更高，但后到）
+  const official = [{ url: "https://x.com/someone/status/9", score: 10, firstSeen: 2 }];
+
+  const pool = mergeCandidates(media, official);
+  assert.equal(pool[0]!.url, "https://x.com/someone/status/9", "官方候选应排到池首");
+  assert.equal(pool[0]!.score, 10);
+  assert.equal(pickBestCandidate(pool), "https://x.com/someone/status/9", "C2 必须取最高分候选");
+});
+
+test("同一 URL 多次出现保留最高分，同分按首次出现", () => {
+  const first = [{ url: "https://a.example/x", score: 2, firstSeen: 5 }];
+  const second = [
+    { url: "https://a.example/x", score: 8, firstSeen: 9 },
+    { url: "https://b.example/y", score: 8, firstSeen: 1 },
+  ];
+  const pool = mergeCandidates(first, second);
+  assert.equal(pool.length, 2, "同 URL 去重");
+  const a = pool.find((c) => c.url === "https://a.example/x")!;
+  assert.equal(a.score, 8, "保留最高分");
+  assert.equal(a.firstSeen, 5, "保留最早出现位置");
+  assert.equal(pool[0]!.url, "https://b.example/y", "同分时首次出现更早的排前");
+});
+
+test("候选池按分数封顶，取前 N 条", () => {
+  const found = Array.from({ length: 15 }, (_, i) => ({ url: `https://c.example/${i}`, score: i, firstSeen: i }));
+  const pool = mergeCandidates([], found, 5);
+  assert.equal(pool.length, 5);
+  assert.deepEqual(pool.map((c) => c.score), [14, 13, 12, 11, 10], "保留分数最高的 5 条");
 });

@@ -15,6 +15,7 @@ import { Session } from "../session";
 import { envInt } from "../env";
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
+import { classifySource } from "../tools/web-search";
 
 /** 系统提示词的动态输入：工具清单、预算、已用检索次数都随轮次变化。 */
 export interface SystemPromptContext {
@@ -210,7 +211,7 @@ export class AgentLoop {
     let fetchAttempts = 0;
     /** 成功抓取的次数（ok=true）。 */
     let fetchedOk = 0;
-    let candidates: string[] = [];
+    let candidates: ScoredCandidate[] = [];
     let fetchNudgeSent = false;
     let convergeSent = false;
     let unverifiedNudgeSent = false;
@@ -334,7 +335,7 @@ export class AgentLoop {
               type: "user.message",
               text:
                 "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终答案。请直接给出修正后的最终答案：你这次一次页面都没打开。要么打开 1 个候选页核验后重答：\n" +
-                `${candidates[0]}\n` +
+                `${pickBestCandidate(candidates)}\n` +
                 "要么在答案里明确写「仅二手摘要，未核实」。",
             });
             this.log("[loop] 收尾未抓取任何页面，已要求核验或标注二手");
@@ -463,7 +464,7 @@ export class AgentLoop {
             type: "user.message",
             text:
               `（系统提示）你已经连续搜索 ${searchesSinceFetch} 次、一次页面都没打开。` +
-              `只挑 1 个高价值候选用 fetch_page 打开核验：\n${candidates[0]}\n` +
+              `只挑 1 个高价值候选用 fetch_page 打开核验：\n${pickBestCandidate(candidates)}\n` +
               "不要再新增搜索词；打开后无论内容如何，都基于它作答或收尾；抓取失败即停。",
           });
           this.log("[loop] 连续只搜不抓，已提示打开候选页");
@@ -1000,7 +1001,15 @@ export function extractGoalKeywords(goal: string): string[] {
  * 通用规则，不针对任何题目：先排除百科/字典/问答/聚合页，再按
  * 「正文页 > 含题面关键词 > 根路径」打分，避免模型只读摘要就下结论。
  */
-export function rankSearchCandidates(content: string, goal: string, limit = 3): string[] {
+export interface ScoredCandidate {
+  url: string;
+  /** 来源等级 + 关键词 + 路径形态的综合分。 */
+  score: number;
+  /** 在搜索结果里的首次出现位置，用于同分排序。 */
+  firstSeen: number;
+}
+
+export function rankSearchCandidates(content: string, goal: string, limit = 3): ScoredCandidate[] {
   const keywords = extractGoalKeywords(goal).map((keyword) => keyword.toLowerCase());
   const lines = content.split("\n");
   const scored: { url: string; score: number; order: number }[] = [];
@@ -1025,6 +1034,10 @@ export function rankSearchCandidates(content: string, goal: string, limit = 3): 
     const haystack = `${title}\n${snippet}`.toLowerCase();
 
     let score = 0;
+    // 来源等级优先于关键词命中：官方 10 > 媒体含关键词 6 > 其他含关键词 2
+    const tier = classifySource(url);
+    if (tier === "[官方]") score += 10;
+    else if (tier === "[媒体]") score += 4;
     if (keywords.some((keyword) => keyword && haystack.includes(keyword))) score += 2;
     if (/\/(article|news|p|video|status|post)\//i.test(parsed.pathname) || /\.html?$/i.test(parsed.pathname)) {
       score += 1;
@@ -1037,21 +1050,36 @@ export function rankSearchCandidates(content: string, goal: string, limit = 3): 
   return scored
     .sort((a, b) => b.score - a.score || a.order - b.order)
     .slice(0, limit)
-    .map((item) => item.url);
+    .map((item) => ({ url: item.url, score: item.score, firstSeen: item.order }));
 }
 
-/** 合并候选池：去重、保序、封顶。 */
+/** 合并候选池：同一 URL 保留最高分，按分数降序（同分按首次出现），封顶。 */
 export function mergeCandidates(
-  existing: readonly string[],
-  found: readonly string[],
+  existing: readonly ScoredCandidate[],
+  found: readonly ScoredCandidate[],
   limit = CANDIDATE_LIMIT,
-): string[] {
-  const merged = [...existing];
-  for (const url of found) {
-    if (merged.length >= limit) break;
-    if (!merged.includes(url)) merged.push(url);
+): ScoredCandidate[] {
+  const byUrl = new Map<string, ScoredCandidate>();
+  for (const candidate of [...existing, ...found]) {
+    const prev = byUrl.get(candidate.url);
+    if (!prev) {
+      byUrl.set(candidate.url, { ...candidate });
+      continue;
+    }
+    byUrl.set(candidate.url, {
+      url: candidate.url,
+      score: Math.max(prev.score, candidate.score),
+      firstSeen: Math.min(prev.firstSeen, candidate.firstSeen),
+    });
   }
-  return merged;
+  return [...byUrl.values()]
+    .sort((a, b) => b.score - a.score || a.firstSeen - b.firstSeen)
+    .slice(0, limit);
+}
+
+/** 候选池里分数最高的那条（池已按分数排序，取首条即可）。 */
+export function pickBestCandidate(pool: readonly ScoredCandidate[]): string {
+  return pool[0]?.url ?? "";
 }
 
 /** 实体位置的前缀词：这些词后面跟的通常是具体专名。 */
