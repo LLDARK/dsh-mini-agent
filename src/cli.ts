@@ -81,6 +81,7 @@ async function main(): Promise<void> {
   const providerName = process.env.DEEPSEEK_API_KEY ? `deepseek:${modelName}` : "未配置 API Key";
   const backends = process.env.SEARCH_BACKEND ?? "fusion";
   ui.banner({
+    profile: options.profile,
     version: "0.1",
     model: providerName,
     workspace: options.workspace,

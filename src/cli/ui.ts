@@ -5,6 +5,7 @@
  * 不含任何业务逻辑；换皮肤只改这个文件。所有面向用户的标签均为中文，命令名 Geass 保持英文。
  */
 import { GEASS_ART, GEASS_ART_WIDTH } from "./geass-art";
+import { CRAWLER_PROFILE } from "../core/crawler-profile";
 
 type Color = "reset" | "bold" | "dim" | "cyan" | "green" | "yellow" | "red" | "brightRed" | "blue" | "magenta" | "gray" | "white";
 
@@ -41,6 +42,7 @@ function centerDisplay(text: string): string {
 }
 
 export interface BannerInfo {
+  profile: "crawler" | "default";
   version: string;
   model: string;
   workspace: string;
@@ -48,24 +50,40 @@ export interface BannerInfo {
   backends: string;
 }
 
-export function banner(info: BannerInfo): void {
-  console.log("");
+/** 当前 profile 的一行摘要：名字来自参数，数字来自口径常量。 */
+export function profileLine(info: Pick<BannerInfo, "profile" | "maxTurns">): string {
+  if (info.profile === "crawler") {
+    const budget = Math.round(CRAWLER_PROFILE.maxInputTokens / 1000);
+    return `crawler（跑分口径）· ${info.maxTurns} 轮 · ${budget}k/${CRAWLER_PROFILE.keepRecentMessages}/${CRAWLER_PROFILE.searchBudget}`;
+  }
+  return "default（宽松交互）";
+}
+
+/** 横幅的文本行：抽出来是为了让测试能断言，不必抓 stdout。 */
+export function bannerLines(info: BannerInfo): string[] {
+  const lines: string[] = [""];
   // 真彩色半块像素直接还原参考图的红色 Geass 徽记；非 TTY 时跳过，避免日志里塞满转义码。
   if (COLOR_ON) {
-    for (const line of GEASS_ART) console.log(`${ART_INDENT}${line}`);
-    console.log("");
+    for (const line of GEASS_ART) lines.push(`${ART_INDENT}${line}`);
+    lines.push("");
   }
 
-  console.log(paint(centerDisplay("G E A S S"), "bold"));
-  console.log(paint(centerDisplay(`dsh 核心智能体  ·  v${info.version}`), "dim"));
-  console.log(paint(centerDisplay("─".repeat(40)), "gray"));
-  console.log("");
+  lines.push(paint(centerDisplay("G E A S S"), "bold"));
+  lines.push(paint(centerDisplay(`dsh 核心智能体  ·  v${info.version}`), "dim"));
+  lines.push(paint(centerDisplay("─".repeat(40)), "gray"));
+  lines.push("");
 
   const row = (key: string, value: string) =>
-    console.log(`  ${paint(padDisplay(key, 10), "gray")}${paint(value, "white")}`);
+    lines.push(`  ${paint(padDisplay(key, 10), "gray")}${paint(value, "white")}`);
   row("模型", info.model);
   row("工作区", info.workspace);
   row("运行", `${info.maxTurns} 轮  ·  ${info.backends}`);
+  row("配置", profileLine(info));
+  return lines;
+}
+
+export function banner(info: BannerInfo): void {
+  for (const line of bannerLines(info)) console.log(line);
 }
 
 function usageLine(command: string, description: string): void {
