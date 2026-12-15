@@ -1068,7 +1068,17 @@ const ENTITY_STOPWORDS = new Set([
   "仅二手", "未见一手", "确认", "据", "报道", "新闻", "视频", "博主", "资料",
   "百科", "信息", "简介", "毕业证", "学位证", "英文", "中文",
   "截至", "截止", "目前", "当时", "其中", "以及", "根据", "同时", "此外", "另外", "以上", "以下",
+  // 学历/身份类通用描述：它们是"状态"不是"专名"，出现在答案里不等于编造
+  "在读", "在读本科生", "读本科生", "本科生", "大专生", "高中生", "初中生", "大学生", "学生",
+  "大一", "大二", "大三", "大四", "大一学生", "大二学生", "大三学生", "大四学生",
+  "本科在读", "研究生在读", "读大学", "读研", "高材生", "留美", "海归",
 ]);
+
+/** 纯单位词（千美元/万元…）不是专名。 */
+const UNIT_ONLY = /^(?:千|万|百万|亿)?(?:美元|港元|人民币|欧元|英镑|日元|元)$/u;
+
+/** 实体位置捕获后先剥掉这些前缀，否则「在读本科生」会被当成专名。 */
+const ENTITY_PREFIX_STRIP = /^(?:在读|就读于|读|于)/u;
 
 /** 括号里常混着解释性短语（「已核对新闻稿原文」「上市开支」），这些不是专名。 */
 const META_PHRASE = /核对|原文|新闻|来源|说明|依据|报道|确认|认为|表示|开支|简介|资料|信息|统计|口径|备注|参见|链接|毕业|学历|学位|仅|未见/;
@@ -1093,13 +1103,16 @@ function splitEntityPieces(inner: string): string[] {
 export function extractAnswerEntities(answer: string): string[] {
   const found = new Set<string>();
   for (const match of answer.matchAll(/(?:在|毕业于|就读于|来自|位于|就职于|任职于)([\u4e00-\u9fa5]{2,6})/g)) {
-    const token = match[1]!.replace(/(?:读大学|读书|大学|工作|毕业|学习|生活)$/u, "");
+    const token = match[1]!
+      .replace(ENTITY_PREFIX_STRIP, "")
+      .replace(/(?:读大学|读研|读书|工作|毕业|学习|生活)$/u, "");
     if (token.length >= 2 && !ENTITY_STOPWORDS.has(token)) found.add(token);
   }
   for (const match of answer.matchAll(/[「『（(]([^」』）)]{2,40})[」』）)]/g)) {
     for (const token of splitEntityPieces(match[1]!)) {
       if (ENTITY_STOPWORDS.has(token)) continue;
       if (META_PHRASE.test(token)) continue;
+      if (UNIT_ONLY.test(token)) continue;
       if (/^[\u4e00-\u9fa5]{2,6}$/u.test(token)) found.add(token);
     }
   }

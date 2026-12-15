@@ -157,3 +157,33 @@ test("Q1–Q4 的真实答案不产生误报", () => {
     assert.deepEqual(missing, [], `不应误报：${answer} → ${missing.join(",")}`);
   }
 });
+
+test("学历/身份类通用描述不触发打回（在读本科生、大一学生、高材生）", () => {
+  for (const phrase of ["他在读本科生", "她是在读本科生", "他是大一学生", "他是高材生", "他留美八年"]) {
+    const entities = extractAnswerEntities(phrase);
+    assert.deepEqual(
+      findUnsupportedEntities(phrase, "检索结果：某博主留美八年。"),
+      [],
+      `不应把「${phrase}」里的通用描述当专名：${entities.join(",")}`,
+    );
+  }
+});
+
+test("真实专名仍被核验（人名/地名/校名）", () => {
+  assert.ok(findUnsupportedEntities("他毕业于北京大学", "检索结果：无关内容").includes("北京大学"));
+  assert.ok(findUnsupportedEntities("他在芝加哥读大学", "检索结果：无关内容").includes("芝加哥"));
+  assert.ok(findUnsupportedEntities("该说法来自邵艾伦", "检索结果：无关内容").includes("邵艾伦"));
+});
+
+test("Q1–Q4 真实答案在完整证据下零误报", () => {
+  const evidence = "检索结果：2024 年列入，编号 1714，Kaogongji，ronna R，quecto q，21,477 个，573.3 万美元，5,733 千。";
+  const answers = [
+    "列入年份：2024 年 名录编号：1714 古籍：《考工记》",
+    "10^27：ronna，符号 R；10^-30：quecto，符号 q",
+    "21,477 个（知乎主页「回答」计数）",
+    "573.3 万美元（5,733 千美元）",
+  ];
+  for (const answer of answers) {
+    assert.deepEqual(findUnsupportedEntities(answer, evidence), [], `不应误报：${answer}`);
+  }
+});
