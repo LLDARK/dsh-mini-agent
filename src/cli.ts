@@ -20,7 +20,7 @@ interface CliOptions {
 
 function parseArgs(argv: string[]): CliOptions {
   // 轮数给足：复杂调研常常要「搜 → 读原文 → 补搜 → 再核对」，12 轮会在半路被截断。
-  const options: CliOptions = { workspace: process.cwd(), maxTurns: envInt("KUN_MAX_TURNS", 40) };
+  const options: CliOptions = { workspace: process.cwd(), maxTurns: envInt("KUN_MAX_TURNS", 20) };
 
   // 这些选项后面跟一个值，值不能被当成任务目标
   const VALUE_OPTIONS = new Set(["--task", "--workspace", "--session", "--max-turns"]);

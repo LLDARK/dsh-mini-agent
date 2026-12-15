@@ -101,7 +101,7 @@ const TOOL_BUDGET_CAP: Record<string, number> = { image_search: 8 };
  * KUN_MAX_INPUT_TOKENS / KUN_SEARCH_BUDGET 覆盖，不必改代码。
  */
 const DEFAULTS = {
-  maxTurns: 40,
+  maxTurns: 20,
   maxInputTokens: 200_000,
   keepRecentMessages: 30,
   foldToolResultChars: 3_000,
