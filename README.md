@@ -76,6 +76,11 @@ dsh --baseurl "<模型地址>" --key "<临时凭据>" prompt "<完整提示词>"
 
 - 模型请求发往 `<baseurl>/chat/completions`，凭据放在 `Authorization: Bearer`；
 - 提示词是**一个**字符串，原样保留空格、引号、换行和附件链接；
+- **提示词里含引号/换行、又要从 PowerShell 直接调用时**，用 `--prompt-file` 传文件，避免 shell 拆词：
+  ```powershell
+  dsh --baseurl "<模型地址>" --key "<临时凭据>" --prompt-file .\question.txt
+  ```
+  （`prompt` 与 `--prompt-file` 二选一；Runner 走 argv 直接传参，不受影响。）
 - 程序在 stdout 输出一对 `<hb_result>` 标记，块内**只有一个** JSON 对象，然后以 0 退出：
 
 ```

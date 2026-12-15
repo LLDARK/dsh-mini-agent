@@ -9,6 +9,8 @@
  * 不吞掉非法输入。解析失败必须让进程以非零码退出，因为「参数不对」和
  * 「题目答错」在榜单上是两回事，前者应该立刻暴露。
  */
+import { readFileSync } from "node:fs";
+
 export interface BenchArgs {
   /** 本题的模型服务地址；请求发往 <baseUrl>/chat/completions。 */
   baseUrl: string;
@@ -24,7 +26,7 @@ export interface BenchArgs {
 
 export class BenchArgError extends Error {}
 
-const VALUE_FLAGS = new Set(["--baseurl", "--base-url", "--key", "--model", "--max-turns", "--prompt"]);
+const VALUE_FLAGS = new Set(["--baseurl", "--base-url", "--key", "--model", "--max-turns", "--prompt", "--prompt-file"]);
 
 /**
  * 解析 argv（不含 node 与脚本路径）。
@@ -37,6 +39,7 @@ export function parseBenchArgs(argv: readonly string[]): BenchArgs {
   let baseUrl = "";
   let key = "";
   let prompt: string | undefined;
+  let promptFile: string | undefined;
   let model: string | undefined;
   let maxTurns: number | undefined;
   const unknown: string[] = [];
@@ -73,6 +76,9 @@ export function parseBenchArgs(argv: readonly string[]): BenchArgs {
           maxTurns = Math.floor(parsed);
           break;
         }
+        case "--prompt-file":
+          promptFile = next;
+          break;
         default:
           break;
       }
@@ -87,7 +93,19 @@ export function parseBenchArgs(argv: readonly string[]): BenchArgs {
   const missing: string[] = [];
   if (!baseUrl.trim()) missing.push("--baseurl");
   if (!key.trim()) missing.push("--key");
-  if (prompt === undefined || prompt.trim() === "") missing.push('prompt "<提示词>"');
+  if (promptFile !== undefined) {
+    if (prompt !== undefined) {
+      throw new BenchArgError("prompt 和 --prompt-file 只能二选一");
+    }
+    try {
+      prompt = readFileSync(promptFile, "utf8");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new BenchArgError(`读不到提示词文件：${promptFile}（${detail}）`);
+    }
+    if (!prompt.trim()) throw new BenchArgError(`提示词文件为空：${promptFile}`);
+  }
+  if (prompt === undefined || prompt.trim() === "") missing.push('prompt "<提示词>" 或 --prompt-file <路径>');
   if (missing.length > 0) {
     throw new BenchArgError(`缺少必填参数：${missing.join("、")}`);
   }
@@ -114,9 +132,11 @@ export function redact(secret: string): (text: string) => string {
 export function benchUsage(): string {
   return [
     '用法：dsh --baseurl <模型地址> --key <临时凭据> prompt "<完整提示词>"',
+    "      dsh --baseurl <模型地址> --key <临时凭据> --prompt-file <路径>",
     "",
-    "  --baseurl   模型服务地址，请求发往 <地址>/chat/completions",
-    "  --key       临时凭据，仅用于 Authorization: Bearer",
-    "  prompt      固定的子命令，后面只接一个字符串",
+    "  --baseurl     模型服务地址，请求发往 <地址>/chat/completions",
+    "  --key         临时凭据，仅用于 Authorization: Bearer",
+    "  prompt        固定的子命令，后面只接一个字符串",
+    "  --prompt-file 从文件读提示词（含引号/换行时用，避免 shell 拆词）",
   ].join("\n");
 }
