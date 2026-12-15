@@ -15,6 +15,7 @@ import { Session } from "../session";
 import { envInt } from "../env";
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
+import { classifySource } from "../tools/web-search";
 
 /** 系统提示词的动态输入：工具清单、预算、已用检索次数都随轮次变化。 */
 export interface SystemPromptContext {
@@ -1025,6 +1026,10 @@ export function rankSearchCandidates(content: string, goal: string, limit = 3): 
     const haystack = `${title}\n${snippet}`.toLowerCase();
 
     let score = 0;
+    // 来源等级优先于关键词命中：官方候选（10）> 媒体含关键词（4+2=6）> 其他含关键词（2）
+    const tier = classifySource(url);
+    if (tier === "[官方]") score += 10;
+    else if (tier === "[媒体]") score += 4;
     if (keywords.some((keyword) => keyword && haystack.includes(keyword))) score += 2;
     if (/\/(article|news|p|video|status|post)\//i.test(parsed.pathname) || /\.html?$/i.test(parsed.pathname)) {
       score += 1;
