@@ -5,6 +5,7 @@
  * 找「原图」时，正文往往没用，真正需要的是 og:image / <img> 里的图片地址。
  */
 import type { Tool, ToolResult } from "../types";
+import { clipWithFocus, focusNotice } from "./excerpt";
 
 const USER_AGENT = "Mozilla/5.0 (compatible; AgentHarness/0.1; +https://deepseek.com)";
 const MAX_BYTES = 2_000_000;
@@ -275,11 +276,10 @@ function renderDocument(
   text: string,
   maxChars: number,
   engine: string,
+  focus: readonly string[] = [],
 ): string {
-  const clipped =
-    text.length > maxChars
-      ? `${text.slice(0, maxChars)}\n${truncatedNotice(Math.min(maxChars, text.length), text.length)}`
-      : text;
+  const excerpt = clipWithFocus(text, focus, maxChars);
+  const clipped = excerpt ? `${excerpt.text}\n${focusNotice(text.length, excerpt)}` : text;
   return [
     `URL: ${url}`,
     `TITLE: ${title || "(无标题)"}`,
@@ -304,6 +304,10 @@ export const fetchPageTool: Tool = {
           type: "boolean",
           description: "是否附带页面图片直链，默认 true；只要正文时设为 false。",
         },
+        focus: {
+          type: "string",
+          description: "想优先保留的关键词/实体（可选）：长文会优先返回含这些词的段落。",
+        },
       },
       required: ["url"],
       additionalProperties: false,
@@ -317,6 +321,10 @@ export const fetchPageTool: Tool = {
     }
 
     const maxChars = Number(args.max_chars ?? 3000);
+    const focus = (Array.isArray(args.focus) ? args.focus : [args.focus])
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
     const includeImages = args.include_images !== false;
     // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 20 秒本地兜底。
     const signal = ctx.signal ?? AbortSignal.timeout(20_000);
@@ -327,7 +335,7 @@ export const fetchPageTool: Tool = {
       if (doc) {
         return {
           ok: true,
-          content: renderDocument(url.toString(), doc.title, doc.text, maxChars, "tavily-extract"),
+          content: renderDocument(url.toString(), doc.title, doc.text, maxChars, "tavily-extract", focus),
           meta: { chars: doc.text.length, engine: "tavily-extract", url: url.toString() },
         };
       }
@@ -352,7 +360,7 @@ export const fetchPageTool: Tool = {
       if (doc && doc.text.length > text.length) {
         return {
           ok: true,
-          content: renderDocument(response.url || url.toString(), doc.title || title, doc.text, maxChars, "tavily-extract"),
+          content: renderDocument(response.url || url.toString(), doc.title || title, doc.text, maxChars, "tavily-extract", focus),
           meta: { status: response.status, chars: doc.text.length, engine: "tavily-extract", url: url.toString() },
         };
       }

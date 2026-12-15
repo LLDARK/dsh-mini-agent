@@ -423,7 +423,7 @@ export class AgentLoop {
           let content: string;
           let callOk = true;
           try {
-            const outcome = await this.executeTool(call, files, signal);
+            const outcome = await this.executeTool(withFocus(call, goal), files, signal);
             content = outcome.content;
             callOk = outcome.ok;
           } catch (error) {
@@ -1000,6 +1000,22 @@ const CANDIDATE_BLOCKLIST = [
 function isBlockedCandidateHost(host: string): boolean {
   if (host.includes("dict.")) return true;
   return CANDIDATE_BLOCKLIST.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+}
+
+function withFocus(call: ToolCall, goal: string): ToolCall {
+  if (call.name !== "fetch_page") return call;
+  let args: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(call.arguments) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return call;
+    args = parsed as Record<string, unknown>;
+  } catch {
+    return call;
+  }
+  if (args.focus !== undefined) return call;
+  const keywords = extractGoalKeywords(goal);
+  if (keywords.length === 0) return call;
+  return { ...call, arguments: JSON.stringify({ ...args, focus: keywords.slice(0, 6) }) };
 }
 
 /** 从题面抽取关键词：引号原话、≥4 字中文串、≥4 字符英文词。 */
