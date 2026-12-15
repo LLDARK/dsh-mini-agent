@@ -296,7 +296,7 @@ export function formatHit(index: number, hit: { url: string; title?: string; bac
 }
 
 /**
- * 单次搜索返回条数：默认 5，最多 10。
+ * 单次搜索返回条数：默认 5，最多 8。
  *
  * 条数直接决定返回长度（count=20 曾一次返回 29k 字符），而多出来的结果大多是
  * 重复或噪声。钳到 10 是「召回够用 + token 可控」的折中；需要更多时应该换关键词。
@@ -304,7 +304,7 @@ export function formatHit(index: number, hit: { url: string; title?: string; bac
 export function clampSearchCount(raw: unknown): number {
   const value = Number(raw ?? 5);
   if (!Number.isFinite(value)) return 5;
-  return Math.min(10, Math.max(1, Math.floor(value)));
+  return Math.min(8, Math.max(1, Math.floor(value)));
 }
 export const webSearchTool: Tool = {
   schema: {
@@ -318,7 +318,7 @@ export const webSearchTool: Tool = {
           type: "string",
           description: "搜索词，1-128 个字符。支持 site:、-、\"精确短语\"、after:、before: 等语法。",
         },
-        count: { type: "number", description: "返回结果条数，1-10，建议 5（调大只会让返回更长，不保证更准）。" },
+        count: { type: "number", description: "返回结果条数，1-8，建议 5（调大只会让返回更长，不保证更准）。" },
         backend: {
           type: "string",
           enum: ["bing", "deepseek", "tavily", "fusion"],

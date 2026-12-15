@@ -19,7 +19,7 @@ export const CRAWLER_PROFILE = {
   /** 保留最近多少条消息不折叠。 */
   keepRecentMessages: 16,
   /** 单轮任务最多几轮工具调用。 */
-  maxTurns: 20,
+  maxTurns: 12,
   /** 检索类工具总预算。 */
   searchBudget: 16,
   /** 零工具事实答案打回。 */

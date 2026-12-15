@@ -217,6 +217,8 @@ export class AgentLoop {
     let unverifiedNudgeSent = false;
     /** 专名核验只打回一次。 */
     let entityNudgeSent = false;
+    /** 时效核对只打回一次。 */
+    let staleNudgeSent = false;
     /** 零工具事实答案只打回一次。 */
     let toolFreeNudgeSent = false;
     /**
@@ -361,6 +363,23 @@ export class AgentLoop {
                 this.log(`[loop] 答案含未见于证据的专名：${unsupported[0]}，已打回`);
                 continue;
               }
+            }
+          }
+          // 时效核对：题目要「截至某日」，答案却用了一个明显更早的数据日期。
+          // 只认「截至/数据/快照…+日期」这种带标记的写法，避免把发布日期当数据日期。
+          if (!staleNudgeSent) {
+            const stale = staleDataDate(goal, reply.text);
+            if (stale) {
+              staleNudgeSent = true;
+              this.session.append({
+                type: "user.message",
+                text:
+                  "（系统收尾核验，不是用户发言）答案里的数据日期是 " +
+                  `${stale.dataDate}，比题目要求的 ${stale.target} 早了 ${stale.days} 天。` +
+                  "请换用更接近该日期的来源重新确认；确实拿不到更新数据时，必须在答案里写明数据截止日，不能把旧数据当成当前值。",
+              });
+              this.log(`[loop] 答案数据日期落后 ${stale.days} 天，已要求换更新来源`);
+              continue;
             }
           }
           const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
@@ -1154,6 +1173,62 @@ export function extractAnswerEntities(answer: string): string[] {
 /** 答案里出现过、但本次 run 的工具结果里一次都没出现的专名。 */
 export function findUnsupportedEntities(answer: string, evidence: string): string[] {
   return extractAnswerEntities(answer).filter((token) => !evidence.includes(token));
+}
+
+/** 从文本里解析日期（年-月-日 / 年/月/日 / 年月）；只有年月时取当月最后一天。 */
+export function parseDateIn(text: string): { time: number; iso: string } | undefined {
+  const full = /(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?/.exec(text);
+  if (full) {
+    const [, y, m, d] = full;
+    const time = Date.UTC(Number(y), Number(m) - 1, Number(d));
+    if (Number.isFinite(time)) {
+      return { time, iso: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+    }
+  }
+  const monthOnly = /(\d{4})\s*[-年/.]\s*(\d{1,2})\s*月/.exec(text);
+  if (monthOnly) {
+    const [, y, m] = monthOnly;
+    const last = new Date(Date.UTC(Number(y), Number(m), 0)).getUTCDate();
+    return {
+      time: Date.UTC(Number(y), Number(m) - 1, last),
+      iso: `${y}-${String(m).padStart(2, "0")}-${String(last).padStart(2, "0")}`,
+    };
+  }
+  return undefined;
+}
+
+/** 只认「带数据标记」的日期：紧跟 截至/截止/数据/快照/统计，避免把发布日期当数据日期。 */
+export function parseDataDate(answer: string): { time: number; iso: string } | undefined {
+  const re = /(?:截至|截止|数据|快照|统计)[^。\n]{0,8}?(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?/g;
+  let match: RegExpExecArray | null;
+  let found: { time: number; iso: string } | undefined;
+  while ((match = re.exec(answer)) !== null) {
+    const [, y, m, d] = match;
+    const time = Date.UTC(Number(y), Number(m) - 1, Number(d));
+    if (!Number.isFinite(time)) continue;
+    if (!found || time < found.time) {
+      found = { time, iso: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+    }
+  }
+  return found;
+}
+
+/**
+ * 时效核对：题面有目标日期、答案又自曝了更早的数据日期时，返回两者差距。
+ * 阈值 30 天：小于一个月的滞后通常不影响结论，超过就值得打回一次。
+ */
+export function staleDataDate(
+  goal: string,
+  answer: string,
+  toleranceDays = 30,
+): { target: string; dataDate: string; days: number } | undefined {
+  const target = parseDateIn(goal);
+  if (!target) return undefined;
+  const data = parseDataDate(answer);
+  if (!data) return undefined;
+  const days = Math.round((target.time - data.time) / 86_400_000);
+  if (days <= toleranceDays) return undefined;
+  return { target: target.iso, dataDate: data.iso, days };
 }
 
 /** 答案是否像「事实型结论」：含书名号、拉丁专名、三位以上数字或引号原话。纯算式/纯数字不算。 */
