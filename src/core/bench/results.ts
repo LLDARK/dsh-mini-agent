@@ -22,6 +22,48 @@ export interface BenchResult {
 
 const ANSWER_MAX_CHARS = 4_000;
 
+/** 常见量级单位：值越大越"粗"，补注只做相邻一级的换算。 */
+const UNIT_SCALE: Record<string, number> = { 千: 1e3, 万: 1e4, 百万: 1e6, 亿: 1e8 };
+const UNIT_PAIR: Record<string, string> = { 千: "万", 万: "千", 百万: "亿", 亿: "百万" };
+const CURRENCY = "(?:美元|港元|人民币|欧元|英镑|日元|新台币|元)";
+const MONEY_RE = new RegExp(`(\\d[\\d,]*(?:\\.\\d+)?)\\s*(千|百万|亿|万)\\s*(${CURRENCY})`, "g");
+
+function formatNumber(value: number): string {
+  // 保留 3 位小数够覆盖「千→万」的 1 位与「百万→亿」的 2 位，再多就是噪声
+  const rounded = Math.round(value * 1000) / 1000;
+  const [int, frac] = String(rounded).split(".");
+  const withCommas = int!.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return frac ? `${withCommas}.${frac}` : withCommas;
+}
+
+/**
+ * 给金额补一条等价表述，避免「5,733 千美元」与「573.3 万美元」这类等价写法被判成不同答案。
+ *
+ * 只补注、不改原数字、不改推理：匹配处后面立刻追加「（等价值）」；
+ * 已经能在这段文字里找到等价写法时不再重复补。
+ */
+export function addUnitEquivalents(raw: string): string {
+  return String(raw ?? "").replace(MONEY_RE, (match, digits: string, unit: string, currency: string, offset: number) => {
+    const target = UNIT_PAIR[unit];
+    if (!target) return match;
+
+    const value = Number(String(digits).replace(/,/g, ""));
+    if (!Number.isFinite(value) || value === 0) return match;
+
+    const converted = formatNumber((value * UNIT_SCALE[unit]!) / UNIT_SCALE[target]!);
+    const equivalent = `${converted} ${target}${currency}`;
+
+    const tail = String(raw).slice(offset + match.length);
+    // 后面紧跟括号（已补过）或全文中已出现等价写法 → 不再重复
+    if (/^\s*[（(]/.test(tail)) return match;
+    if (String(raw).includes(equivalent)) return match;
+    // 换算后与原值相同（如 0）或不是有限值 → 放弃
+    if (!Number.isFinite(Number(converted.replace(/,/g, "")))) return match;
+
+    return `${match}（${equivalent}）`;
+  });
+}
+
 /**
  * 从助手最后一段正文里取出「答案」。
  *
@@ -53,6 +95,8 @@ export function cleanAnswer(raw: string): string {
     .replace(/^[ \t]+/gm, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+  // 金额补等价表述：5,733 千美元 → 5,733 千美元（573.3 万美元）
+  text = addUnitEquivalents(text);
   if (text.length > ANSWER_MAX_CHARS) text = text.slice(0, ANSWER_MAX_CHARS).trim();
   return text;
 }
