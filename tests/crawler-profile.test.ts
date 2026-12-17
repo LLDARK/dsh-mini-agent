@@ -12,11 +12,13 @@ import { createDefaultRegistry } from "../src/core/tools";
 const namesOf = (registry: ReturnType<typeof createCrawlerRegistry>) =>
   registry.schemas().map((schema) => schema.name).sort();
 
-test("交互与跑分的工具面完全一致（五个默认工具）", () => {
+test("交互与跑分工具面一致，唯一差异是跑分侧不含 render_page", () => {
   const interactive = namesOf(createCrawlerRegistry());
   const bench = namesOf(createBenchRegistry());
-  assert.deepEqual(interactive, bench, "交互与跑分工具面必须一致");
+  assert.deepEqual(bench, interactive.filter((name) => name !== "render_page"), "除 render_page 外必须一致");
   assert.deepEqual(interactive, [...CRAWLER_TOOLS].sort());
+  assert.equal(bench.includes("render_page"), false, "跑分侧不暴露 render_page");
+  assert.equal(interactive.includes("render_page"), true, "交互侧仍可用 render_page");
 });
 
 test("默认不暴露 image_search / web_fetch / list_dir，但仍可按需开启", () => {

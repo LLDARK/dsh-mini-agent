@@ -81,8 +81,10 @@ export function modelCandidates(args: BenchArgs): string[] {
  * 也不注册 image_search / web_fetch：交互专用，省 token 也省误判。
  */
 export function createBenchRegistry(): ToolRegistry {
-  // 与本地交互共用同一份工具面定义，避免两处漂移
-  return createCrawlerRegistry();
+  // 与本地交互共用同一份工具面定义，避免两处漂移；
+  // 但 render_page 在跑分环境会让平台网络检测判定「无法验证 HTTPS 连接」并中止整题，
+  // 所以跑分侧不暴露它（交互模式仍可用）。
+  return createCrawlerRegistry({ renderPage: false });
 }
 
 function taskTimeoutMs(): number {

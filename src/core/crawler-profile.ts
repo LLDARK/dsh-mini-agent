@@ -45,10 +45,16 @@ export const CRAWLER_TOOLS = ["web_search", "fetch_page", "extract_links", "writ
 export interface CrawlerRegistryOptions extends ToolRegistryOptions {
   /** 额外允许的工具（默认不暴露的那几个）。 */
   allow?: Array<"image_search" | "web_fetch" | "list_dir">;
+  /**
+   * 是否暴露 render_page（无头浏览器渲染）。
+   * 跑分环境里它会让平台网络检测判定「无法验证 HTTPS 连接」并中止整题，
+   * 所以 bench 侧显式关闭；交互模式保留。
+   */
+  renderPage?: boolean;
 }
 
 export function createCrawlerRegistry(options: CrawlerRegistryOptions = {}): ToolRegistry {
-  const { allow = [], ...registryOptions } = options;
+  const { allow = [], renderPage = true, ...registryOptions } = options;
   const registry = new ToolRegistry({ defaultTimeoutMs: 20_000, ...registryOptions })
     .register(webSearchTool)
     .register(fetchPageTool)
@@ -57,8 +63,8 @@ export function createCrawlerRegistry(options: CrawlerRegistryOptions = {}): Too
     .register(readFileTool)
     .register(viewImageTool)
     .register(enumerateListTool)
-    .register(youtubeTool)
-    .register(renderPageTool);
+    .register(youtubeTool);
+  if (renderPage) registry.register(renderPageTool);
 
   if (allow.includes("image_search")) registry.register(imageSearchTool);
   if (allow.includes("web_fetch")) registry.register(webFetchTool);
