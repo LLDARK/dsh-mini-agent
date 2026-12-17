@@ -8,7 +8,7 @@
  * 渲染完把 <script>/<style> 去掉，只留可见文本；同时保留页面里
  * `id="RENDER_DATA"` / `__NEXT_DATA__` 这类 JSON 状态块，那里常有接口数据。
  */
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -98,6 +98,10 @@ export function htmlToReadable(html: string): string {
 
 function dumpDom(browser: string, url: string, waitMs: number, signal?: AbortSignal): Promise<string> {
   const profile = profileDir();
+  // 平台用环境变量注入代理，浏览器不认这些变量；不显式传 --proxy-server 就会绕过
+  // 平台的网络检测，Runner 会以「无法验证 HTTPS 连接」中止整题。
+  const proxy = (process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? "").trim();
+  const proxyArgs = proxy ? [`--proxy-server=${proxy}`, "--proxy-bypass-list=<local>"] : [];
   return new Promise((resolve, reject) => {
     const child = execFile(
       browser,
@@ -112,11 +116,20 @@ function dumpDom(browser: string, url: string, waitMs: number, signal?: AbortSig
         // 站点常按 UA 屏蔽无头浏览器，这里伪装成普通 Chrome
         "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         `--virtual-time-budget=${waitMs}`,
+        ...proxyArgs,
         "--dump-dom",
         url,
       ],
       { maxBuffer: 24 * 1024 * 1024, timeout: waitMs + 15_000, windowsHide: true },
       (error, stdout) => {
+        // Edge 会拉起一堆子进程，残留会拖慢/拖死后续题目：整棵树一起收掉
+        if (child.pid) {
+          try {
+            execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { windowsHide: true, stdio: "ignore" });
+          } catch {
+            // 进程已退出时 taskkill 会报错，忽略
+          }
+        }
         if (error) reject(error);
         else resolve(String(stdout));
       },
