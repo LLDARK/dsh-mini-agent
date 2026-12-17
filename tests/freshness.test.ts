@@ -41,3 +41,13 @@ test("题面没有日期 → 不触发", () => {
 test("答案只有发布日期、没有数据日期 → 不触发（避免误伤）", () => {
   assert.equal(staleDataDate(GOAL, "据封面新闻 2026-10-23 报道，她回答了 21,477 个问题"), undefined);
 });
+test("答案用的是比题目更新的实时值 → 也要打回（Q3 21,542 的场景）", () => {
+  const stale = staleDataDate(GOAL, "21,542 个（截至 2026-12-17 的主页计数）");
+  assert.ok(stale, "用实时值回答历史日期题应被判定");
+  assert.ok(stale!.days < 0, `days 应为负（数据更新），实际 ${stale!.days}`);
+  assert.equal(stale!.dataDate, "2026-12-17");
+});
+
+test("差距在 3 天以内不干扰", () => {
+  assert.equal(staleDataDate(GOAL, "21,477 个（截至 2026-12-11 的统计）"), undefined);
+});

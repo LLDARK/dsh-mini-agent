@@ -212,6 +212,8 @@ export class AgentLoop {
     /** 成功抓取的次数（ok=true）。 */
     let fetchedOk = 0;
     let candidates: ScoredCandidate[] = [];
+    /** 题面里指定的目标日期：用于给工具结果加时效提示、并在收尾时核对数据日期。 */
+    const targetDate = parseDateIn(goal);
     let fetchNudgeSent = false;
     let convergeSent = false;
     let unverifiedNudgeSent = false;
@@ -432,6 +434,12 @@ export class AgentLoop {
             // 回放时会被严格提供商拒绝，宽松提供商则会让模型虚构工具结果。
             content = this.failCall(call, error);
             callOk = false;
+          }
+          // 题目指定了过去日期时，提醒模型：当前页面/搜索结果不是那天的值。
+          if (targetDate && (call.name === "fetch_page" || call.name === "web_search") && !content.includes("[时效提示]")) {
+            content +=
+              `\n[时效提示] 本题要求 ${targetDate.iso} 的数据；本次结果是当前页面/搜索结果，` +
+              "可能不是该日期的值。请优先找该日期前后的快照或当时报道；拿不到时在答案里写明数据日期。";
           }
           counts.set(call.name, used + 1);
           toolCalls += 1;
@@ -1243,8 +1251,9 @@ export function staleDataDate(
   const data = parseDataDate(answer);
   if (!data) return undefined;
   const days = Math.round((target.time - data.time) / 86_400_000);
-  if (days <= toleranceDays) return undefined;
-  return { target: target.iso, dataDate: data.iso, days };
+  // days > 0：数据比题目要求旧；days < 0：用的是比题目要求更新的实时值
+  if (days > toleranceDays || days < -3) return { target: target.iso, dataDate: data.iso, days };
+  return undefined;
 }
 
 /** 答案是否像「事实型结论」：含书名号、拉丁专名、三位以上数字或引号原话。纯算式/纯数字不算。 */
