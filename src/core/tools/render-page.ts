@@ -14,6 +14,14 @@ import { join } from "node:path";
 
 import type { Tool, ToolResult } from "../types";
 
+/** 持久化的浏览器配置目录：在里面登录一次，之后所有渲染都带登录态。 */
+export function profileDir(): string {
+  const configured = process.env.DSH_BROWSER_PROFILE;
+  if (configured && configured.trim()) return configured.trim();
+  const base = process.env.LOCALAPPDATA ?? process.env.USERPROFILE ?? ".";
+  return join(base, "dsh-browser-profile");
+}
+
 const DEFAULT_WAIT_MS = 6000;
 const HARD_WAIT_MS = 20000;
 
@@ -28,6 +36,29 @@ const CANDIDATES = [
 
 export function findBrowser(): string | undefined {
   return CANDIDATES.find((path) => existsSync(path));
+}
+
+/** 从渲染后的 HTML 里抽链接（相对地址转绝对），供后续跟进。 */
+export function collectLinks(html: string, baseUrl: string, limit = 60): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null && out.length < limit) {
+    const raw = match[1]!.trim();
+    if (!raw || raw.startsWith("#") || raw.startsWith("javascript:")) continue;
+    let absolute: string;
+    try {
+      absolute = new URL(raw, baseUrl).toString();
+    } catch {
+      continue;
+    }
+    if (!/^https?:/i.test(absolute) || seen.has(absolute)) continue;
+    seen.add(absolute);
+    const text = match[2]!.replace(/<[^>]+>/g, " ").replace(/\\s+/g, " ").trim().slice(0, 40);
+    out.push(`${text || "(无文字)"} -> ${absolute}`);
+  }
+  return out;
 }
 
 /** 去掉脚本、样式与标签，压成可读文本；JSON 状态块单独保留。 */
@@ -66,6 +97,7 @@ export function htmlToReadable(html: string): string {
 }
 
 function dumpDom(browser: string, url: string, waitMs: number, signal?: AbortSignal): Promise<string> {
+  const profile = profileDir();
   return new Promise((resolve, reject) => {
     const child = execFile(
       browser,
@@ -75,6 +107,8 @@ function dumpDom(browser: string, url: string, waitMs: number, signal?: AbortSig
         "--no-sandbox",
         "--no-first-run",
         "--disable-extensions",
+        // 固定配置目录：知乎/抖音的登录 cookie 与 localStorage 都存在这里
+        `--user-data-dir=${profile}`,
         // 站点常按 UA 屏蔽无头浏览器，这里伪装成普通 Chrome
         "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         `--virtual-time-budget=${waitMs}`,
@@ -99,6 +133,7 @@ export const renderPageTool: Tool = {
     description:
       "用真实浏览器（本机 Edge/Chrome 无头模式）打开网页并返回渲染后的正文。" +
       "页面内容靠 JS 渲染、普通 fetch_page 只拿到空壳或「请登录/验证」提示时用它：" +
+      "会复用 DSH_BROWSER_PROFILE 指向的浏览器配置（可在其中预先登录知乎/抖音等站点）：" +
       "知乎主页、抖音主页、YouTube 频道页、微博个人页等。",
     parameters: {
       type: "object",
@@ -132,7 +167,10 @@ export const renderPageTool: Tool = {
       const text = htmlToReadable(html);
       if (text.length === 0) return { ok: false, content: `渲染完成但页面为空：${url}` };
       const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}\n[截断] 全文 ${text.length} 字符` : text;
-      return { ok: true, content: `URL: ${url}\n渲染后正文 ${text.length} 字符：\n---\n${clipped}` };
+      const links = collectLinks(html, url);
+      const linkBlock =
+        links.length > 0 ? `\n\n--- 页面链接（${links.length} 条，可用于继续跟进）---\n${links.join("\\n")}` : "";
+      return { ok: true, content: `URL: ${url}\n渲染后正文 ${text.length} 字符：\n---\n${clipped}${linkBlock}` };
     } catch (error) {
       return { ok: false, content: `渲染失败：${(error as Error).message}` };
     }
