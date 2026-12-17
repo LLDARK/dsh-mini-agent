@@ -116,6 +116,8 @@ function dumpDom(browser: string, url: string, waitMs: number, signal?: AbortSig
         // 站点常按 UA 屏蔽无头浏览器，这里伪装成普通 Chrome
         "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         `--virtual-time-budget=${waitMs}`,
+        // 平台代理是 MITM，会替换证书；浏览器只信任系统根证书，不忽略就会 TLS 失败
+        "--ignore-certificate-errors",
         ...proxyArgs,
         "--dump-dom",
         url,
