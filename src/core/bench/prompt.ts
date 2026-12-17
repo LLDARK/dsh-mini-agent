@@ -13,7 +13,10 @@
 import type { ToolSchema } from "../types";
 import {
   CONFLICT_RULE,
+  COUNTING_RULE,
   FRESHNESS_RULE,
+  PAPER_RULE,
+  TOP_ITEM_RULE,
   GRADING_RULE,
   NUMBERS_RULE,
   PERSON_RULES,
@@ -81,6 +84,9 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     `12. ${QUOTING_RULE}`,
     `13. ${PROVENANCE_RULE}`,
     `14. ${FRESHNESS_RULE}`,
+    `15. ${TOP_ITEM_RULE}`,
+    `16. ${COUNTING_RULE}`,
+    `17. ${PAPER_RULE}`,
     "15. **多字段题目逐行给**：题目同时问了多个东西（如年份 + 编号 + 书名），每项一行。",
     "16. 已经有足够证据就立刻收尾。不要为了多查一点而拖到最后，也不要重复同样的关键词。",
     "17. **同一站点连续失败 2 次就停手**：工具结果出现 `[hint]` 时，不要在该站换路径/换参数重试，直接换来源或收尾；为「截至某日」的精确值无限加查询不值当，拿到近似值即可作答。（`[hint]` 是给你的提示，不要写进最终答案。）",

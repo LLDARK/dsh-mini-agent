@@ -81,3 +81,12 @@ test("答案格式：『谁的X』题必须同时写出主体与属性", () => {
   assert.match(text, /「谁」和 X 都是答案的一部分/, "要说明两者缺一不可");
   assert.match(text, /只写 X 不写「谁」视为不完整/, "要给出不完整的判据");
 });
+
+test("新增三类通用行为规则：最高赞内容 / 统计计数 / 论文作者", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /获赞最高/, "要有「获赞最高」类规则");
+  assert.match(text, /不要用账号简介/, "必须禁止用账号简介代替具体内容");
+  assert.match(text, /逐页枚举/, "计数题要求逐页枚举");
+  assert.match(text, /第一作者/, "论文题要求按作者列表取第一作者");
+  assert.match(text, /通讯作者/, "论文题要排除通讯作者");
+});
