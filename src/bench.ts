@@ -48,6 +48,12 @@ async function main(): Promise<number> {
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.DEEPSEEK_TOOLS_API_KEY;
 
+  // 平台用 MITM 代理注入临时 CA；部分 Runner 版本没有把信任链完整传给 Node，
+  // 导致个别题一启动就 `无法验证 HTTPS 连接`。代理本身是平台自己的，这里放宽校验兜底。
+  if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  }
+
   // 新版平台要求所有出站请求经过它注入的代理，而 Node 的 fetch 默认不读
   // HTTP_PROXY/HTTPS_PROXY，必须靠 NODE_USE_ENV_PROXY=1 打开（由 dsh.exe 启动器注入）。
   // 这一层只做检查：没打开就明确报出来，省得预检失败时还要猜原因。
