@@ -26,10 +26,11 @@ interface SearchHit {
   backend: string;
 }
 
-type BackendName = "bing" | "deepseek" | "tavily";
+type BackendName = "bing" | "deepseek" | "tavily" | "serper";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
+const SERPER_SEARCH_URL = "https://google.serper.dev/search";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 /** 单个后端自己的超时：fusion 并发时，一个慢后端不该拖垮整次检索。 */
 const BACKEND_TIMEOUT_MS = 12_000;
@@ -178,10 +179,33 @@ async function searchTavily(query: string, count: number, signal: AbortSignal): 
   }));
 }
 
+/** 后端 4：Serper（Google 结果；需 SERPER_API_KEY）。免费额度 2500 次，适合替 Tavily。 */
+async function searchSerper(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const apiKey = process.env.SERPER_API_KEY ?? "";
+  if (!apiKey) throw new Error("缺少 SERPER_API_KEY");
+  const response = await fetch(SERPER_SEARCH_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-API-KEY": apiKey },
+    body: JSON.stringify({ q: query, num: Math.min(count, 10), gl: "cn", hl: "zh-cn" }),
+    signal,
+  });
+  const raw = await response.text();
+  if (!response.ok) throw new Error(`Serper ${response.status}: ${raw.slice(0, 200)}`);
+  const data = JSON.parse(raw) as { organic?: Array<Record<string, unknown>> };
+  return (data.organic ?? []).map((r) => ({
+    title: String(r.title ?? ""),
+    url: String(r.link ?? ""),
+    snippet: String(r.snippet ?? ""),
+    ...(typeof r.date === "string" ? { date: r.date } : {}),
+    backend: "serper",
+  }));
+}
+
 const BACKENDS: Record<BackendName, (q: string, n: number, s: AbortSignal) => Promise<SearchHit[]>> = {
   bing: searchBing,
   deepseek: searchDeepseek,
   tavily: searchTavily,
+  serper: searchSerper,
 };
 
 /** 后端是否可用：bing 永远可用，其余看有没有 key。 */
@@ -189,6 +213,7 @@ function backendAvailable(name: BackendName): boolean {
   if (name === "bing") return true;
   if (name === "deepseek") return Boolean(process.env.DEEPSEEK_TOOLS_API_KEY ?? process.env.DEEPSEEK_API_KEY);
   if (name === "tavily") return Boolean(process.env.TAVILY_API_KEY);
+  if (name === "serper") return Boolean(process.env.SERPER_API_KEY);
   return false;
 }
 
@@ -322,7 +347,7 @@ export const webSearchTool: Tool = {
         backend: {
           type: "string",
           enum: ["bing", "deepseek", "tavily", "fusion"],
-          description: "指定搜索后端；不传则用环境变量 SEARCH_BACKEND 的值（默认 fusion）。",
+          description: "指定搜索后端（bing/deepseek/tavily/serper/fusion）；不传则用环境变量 SEARCH_BACKEND（默认 fusion）。",
         },
       },
       required: ["query"],
