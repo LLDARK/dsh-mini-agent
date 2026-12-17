@@ -10,6 +10,7 @@ import { fetchPageTool } from "./tools/fetch-page";
 import { listDirTool, readFileTool, writeFileTool } from "./tools/fs-tools";
 import { imageSearchTool } from "./tools/image-search";
 import { webFetchTool } from "./tools/web-fetch";
+import { viewImageTool } from "./tools/view-image";
 import { webSearchTool } from "./tools/web-search";
 
 /** 爬虫口径的默认参数。改这里，交互与跑分同时生效。 */
@@ -36,7 +37,7 @@ export const CRAWLER_PROFILE = {
  * 刻意不默认注册：image_search（图片搜索）、web_fetch（DeepSeek 官方抓取）、
  * list_dir（本地目录浏览）。它们仍保留在代码里，需要时显式 allow 打开。
  */
-export const CRAWLER_TOOLS = ["web_search", "fetch_page", "extract_links", "write_file", "read_file"] as const;
+export const CRAWLER_TOOLS = ["web_search", "fetch_page", "extract_links", "write_file", "read_file", "view_image"] as const;
 
 export interface CrawlerRegistryOptions extends ToolRegistryOptions {
   /** 额外允许的工具（默认不暴露的那几个）。 */
@@ -50,7 +51,8 @@ export function createCrawlerRegistry(options: CrawlerRegistryOptions = {}): Too
     .register(fetchPageTool)
     .register(extractLinksTool)
     .register(writeFileTool)
-    .register(readFileTool);
+    .register(readFileTool)
+    .register(viewImageTool);
 
   if (allow.includes("image_search")) registry.register(imageSearchTool);
   if (allow.includes("web_fetch")) registry.register(webFetchTool);

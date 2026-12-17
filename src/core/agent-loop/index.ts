@@ -212,6 +212,8 @@ export class AgentLoop {
     /** 成功抓取的次数（ok=true）。 */
     let fetchedOk = 0;
     let candidates: ScoredCandidate[] = [];
+    /** view_image 加载的图片：下一轮以图片消息补给模型。 */
+    let pendingImages: string[] = [];
     /** 题面里指定的目标日期：用于给工具结果加时效提示、并在收尾时核对数据日期。 */
     const targetDate = parseDateIn(goal);
     let fetchNudgeSent = false;
@@ -428,6 +430,7 @@ export class AgentLoop {
             const outcome = await this.executeTool(withFocus(call, goal), files, signal);
             content = outcome.content;
             callOk = outcome.ok;
+            pendingImages = outcome.images ?? [];
           } catch (error) {
             // 工具执行期间逃逸出来的异常（日志回调、会话写入、工具实现本身等）：
             // 必须就地补一条失败 result，否则这条 call 就成了孤儿，
@@ -458,6 +461,17 @@ export class AgentLoop {
             searchesSinceLastFetchAttempt = 0;
             if (callOk) fetchedOk += 1;
           }
+        }
+
+        // view_image 加载的图片：以一条带图片的 user 消息补给模型，下一轮它就能真正看到。
+        if (pendingImages.length > 0) {
+          this.session.append({
+            type: "user.message",
+            text: "（系统）这是你刚才用 view_image 请求查看的图片，请直接读取图中的文字/数值，不要凭标题猜。",
+            images: pendingImages,
+          });
+          this.log(`[loop] 已把 ${pendingImages.length} 张图片交给模型`);
+          pendingImages = [];
         }
 
         // 不变式：本轮写入的每条 tool_call 都必须有对应 result。
@@ -657,7 +671,7 @@ export class AgentLoop {
     call: ToolCall,
     files: WrittenFile[],
     signal?: AbortSignal,
-  ): Promise<{ content: string; ok: boolean }> {
+  ): Promise<{ content: string; ok: boolean; images?: string[] }> {
     const startedAt = Date.now();
     if (this.guard.observe(call)) {
       // 拦截文案必须可操作：告诉它是第几次、为什么可能合理、以及不要靠换路径写法绕。
@@ -723,7 +737,14 @@ export class AgentLoop {
       durationMs: Date.now() - startedAt,
     });
     this.log(`[tool] ← ${call.name} ${result.ok ? "ok" : "failed"} ${result.content.length} 字符`);
-    return { content: result.content, ok: result.ok };
+    const metaImages = Array.isArray(result.meta?.images)
+      ? (result.meta.images as unknown[]).filter((item): item is string => typeof item === "string")
+      : [];
+    return {
+      content: result.content,
+      ok: result.ok,
+      ...(metaImages.length > 0 ? { images: metaImages } : {}),
+    };
   }
 
   /** 中断后不再执行剩余调用，但必须补一条 tool.result，保证 callId 成对闭合。 */
