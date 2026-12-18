@@ -104,3 +104,10 @@ test("图表题要求逐点读数、不许目测趋势（fast.ai 漏点的教训
   assert.match(text, /逐点读数值/);
   assert.match(text, /不要凭整体趋势/);
 });
+
+test("人名回译要求中文原始来源，禁止从拼音猜字（长安大学王振/王震的教训）", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /人名回译/);
+  assert.match(text, /不要自己从拼音回译/);
+  assert.match(text, /中文写法未确认/);
+});
