@@ -90,3 +90,10 @@ test("新增三类通用行为规则：最高赞内容 / 统计计数 / 论文�
   assert.match(text, /第一作者/, "论文题要求按作者列表取第一作者");
   assert.match(text, /通讯作者/, "论文题要排除通讯作者");
 });
+
+test("表格/日志类题要求逐行列候选再比对（Dove's Guide 挑错行的教训）", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /表格 \/ 日志 \/ 清单类多行数据/);
+  assert.match(text, /逐行列出/);
+  assert.match(text, /挑错一行整题就废/);
+});
