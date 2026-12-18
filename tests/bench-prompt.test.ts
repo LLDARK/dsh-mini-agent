@@ -97,3 +97,10 @@ test("表格/日志类题要求逐行列候选再比对（Dove's Guide 挑错行
   assert.match(text, /逐行列出/);
   assert.match(text, /挑错一行整题就废/);
 });
+
+test("图表题要求逐点读数、不许目测趋势（fast.ai 漏点的教训）", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /图表 \/ 曲线类问题/);
+  assert.match(text, /逐点读数值/);
+  assert.match(text, /不要凭整体趋势/);
+});
