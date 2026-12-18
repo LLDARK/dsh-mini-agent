@@ -26,7 +26,7 @@ export interface CreateAgentOptions {
   sessionDir?: string;
   maxTurns?: number;
   log?: (line: string) => void;
-  /** crawler（默认）= 跑分口径；default = 旧的宽松交互口径。 */
+  /** crawler（默认）= 标准口径；default = 旧的宽松交互口径。 */
   profile?: AgentProfile;
 }
 

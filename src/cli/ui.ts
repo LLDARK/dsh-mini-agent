@@ -54,9 +54,9 @@ export interface BannerInfo {
 export function profileLine(info: Pick<BannerInfo, "profile" | "maxTurns">): string {
   if (info.profile === "crawler") {
     const budget = Math.round(CRAWLER_PROFILE.maxInputTokens / 1000);
-    return `crawler（跑分口径）· ${info.maxTurns} 轮 · ${budget}k/${CRAWLER_PROFILE.keepRecentMessages}/${CRAWLER_PROFILE.searchBudget}`;
+    return `crawler · ${info.maxTurns} 轮 · ${budget}k/${CRAWLER_PROFILE.keepRecentMessages}/${CRAWLER_PROFILE.searchBudget}`;
   }
-  return "default（宽松交互）";
+  return "default · 宽松交互";
 }
 
 /** 横幅的文本行：抽出来是为了让测试能断言，不必抓 stdout。 */

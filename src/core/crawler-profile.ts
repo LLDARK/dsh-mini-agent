@@ -30,7 +30,7 @@ export const CRAWLER_PROFILE = {
   toolFreeGuard: true,
   /** 不接受「没找到」式收尾。 */
   rejectGiveUp: true,
-  /** 跑分口径不做交付物校验（文件/链接/图片）。 */
+  /** 标准口径不做交付物校验（文件/链接/图片）。 */
   deliverables: false,
 } as const;
 

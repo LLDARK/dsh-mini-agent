@@ -16,7 +16,7 @@ interface CliOptions {
   workspace: string;
   sessionId?: string;
   maxTurns: number;
-  /** crawler（默认）= 跑分口径；default = 旧的宽松交互口径。 */
+  /** crawler（默认）= 标准口径；default = 旧的宽松交互口径。 */
   profile: "crawler" | "default";
 }
 
