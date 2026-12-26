@@ -302,11 +302,39 @@ function renderDocument(
   ].join("\n");
 }
 
+/** 自动附带的图片：最多 2 张、单张不超过 4MB（避免每次抓取把上下文撑爆）。 */
+const AUTO_IMAGE_LIMIT = 2;
+const AUTO_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 把页面里的主要图片下载成 data URI，随 fetch_page 结果一起交给模型。
+ * 这样模型下一轮就能直接「看到」网页图表/榜单截图，不必再单独调 view_image。
+ * 单张失败不影响正文。
+ */
+async function downloadImageDataUris(urls: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  const out: string[] = [];
+  for (const imageUrl of urls.slice(0, AUTO_IMAGE_LIMIT)) {
+    try {
+      const timeout = AbortSignal.timeout(8000);
+      const composed = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const response = await fetch(imageUrl, { signal: composed, headers: { accept: "image/*" } });
+      if (!response.ok) continue;
+      const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      if (!mime.startsWith("image/")) continue;
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.byteLength === 0 || buffer.byteLength > AUTO_IMAGE_MAX_BYTES) continue;
+      out.push(`data:${mime};base64,${buffer.toString("base64")}`);
+    } catch {
+      // 单张图片下载失败：忽略，正文照常返回
+    }
+  }
+  return out;
+}
 export const fetchPageTool: Tool = {
   schema: {
     name: "fetch_page",
     description:
-      "抓取一个 https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。PDF 和被反爬拦截的页面会自动改用文档抽取。正文被截断时用 offset 续读后文（会说明下一段从哪个字符开始）；明文 http 页面会被拒绝（平台代理会拦截并中止整题），请改用 https 入口或换来源。",
+      "抓取一个 https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。页面主要图片会自动附上（最多 2 张，下一轮你直接能看到图表/截图）；PDF 和被反爬拦截的页面会自动改用文档抽取。正文被截断时用 offset 续读后文；明文 http 页面会被拒绝，请改用 https 入口或换来源。",
     parameters: {
       type: "object",
       properties: {
@@ -412,6 +440,8 @@ export const fetchPageTool: Tool = {
     const imageLines = includeImages
       ? ["IMAGES:", ...(images.length > 0 ? images.map((image, i) => `${i + 1}. ${image}`) : ["(none)"]), ""]
       : [];
+    // 自动把页面主要图片下载并附上（下一轮模型能直接看到图表/截图）
+    const attachedImages = includeImages && images.length > 0 ? await downloadImageDataUris(images, signal) : [];
 
     const content = [
       `URL: ${response.url}`,
@@ -424,6 +454,9 @@ export const fetchPageTool: Tool = {
         ? ["ENCODING_WARNING: 编码声明与实际不符，已按 UTF-8 回退，中文可能不准确；关键数字请换一个来源核对"]
         : []),
       ...imageLines,
+      ...(attachedImages.length > 0
+        ? [`IMAGES_ATTACHED: ${attachedImages.length} 张页面图片已随结果附上（下一轮你会直接看到；无需再调 view_image）`]
+        : []),
       "---",
       clipped,
     ].join("\n");
@@ -431,7 +464,14 @@ export const fetchPageTool: Tool = {
     return {
       ok: response.ok,
       content,
-      meta: { status: response.status, title, chars: text.length, images: images.length, url: response.url },
+      meta: {
+        status: response.status,
+        title,
+        chars: text.length,
+        images: attachedImages,
+        imageCount: images.length,
+        url: response.url,
+      },
     };
   },
 };

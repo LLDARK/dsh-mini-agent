@@ -467,7 +467,7 @@ export class AgentLoop {
         if (pendingImages.length > 0) {
           this.session.append({
             type: "user.message",
-            text: "（系统）这是你刚才用 view_image 请求查看的图片，请直接读取图中的文字/数值，不要凭标题猜。",
+            text: "（系统）这是刚才工具返回的图片（网页里的图表/截图，或你调 view_image 加载的图），请直接读取图中的文字/数值，不要凭标题猜。",
             images: pendingImages,
           });
           this.log(`[loop] 已把 ${pendingImages.length} 张图片交给模型`);

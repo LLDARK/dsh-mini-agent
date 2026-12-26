@@ -61,3 +61,54 @@ test("offset 读到末尾时说明已到末尾", async () => {
     restore();
   }
 });
+function responseWithUrl(body: string, init: ResponseInit, url: string): Response {
+  const response = new Response(body, init);
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+}
+
+const PNG_1PX = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+test("页面图片会自动附上（data URI 交给模型，不用再调 view_image）", async () => {
+  const original = globalThis.fetch;
+  const html = `<html><body><p>${"x".repeat(400)}</p>
+    <img width="400" height="300" src="https://example.com/chart.png"></body></html>`;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith(".png")) {
+      return new Response(PNG_1PX, { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return responseWithUrl(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }, "https://example.com/page");
+  }) as typeof fetch;
+  try {
+    const result = await fetchPageTool.run({ url: "https://example.com/page" }, ctx);
+    assert.equal(result.ok, true);
+    assert.match(result.content, /IMAGES_ATTACHED: 1 张/);
+    const images = result.meta?.images as string[];
+    assert.equal(images.length, 1);
+    assert.match(images[0]!, /^data:image\/png;base64,/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("include_images=false 时不下载图片", async () => {
+  const original = globalThis.fetch;
+  const html = `<html><body><p>${"x".repeat(400)}</p>
+    <img width="400" height="300" src="https://example.com/chart.png"></body></html>`;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith(".png")) throw new Error("不该去下载图片");
+    return responseWithUrl(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }, "https://example.com/page");
+  }) as typeof fetch;
+  try {
+    const result = await fetchPageTool.run({ url: "https://example.com/page", include_images: false }, ctx);
+    assert.equal(result.ok, true);
+    assert.ok(!(result.meta?.images as string[] | undefined)?.length, "关闭后不应附带图片");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
