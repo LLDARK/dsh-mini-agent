@@ -106,7 +106,7 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     "1. 选 seed（栏目首页或站点入口）→ 设 `max_pages`、`max_depth`、`match`（只把命中关键词的页写进结果）、`output`（默认 `crawl/<host>.jsonl`）。",
     "2. 抓完用 `crawl_status`（传 seed 或 output）看进度：已抓 / 跳过 / 失败 / 队列剩余。队列还有剩 → 同参数再调一次 `crawl_site` 续爬。",
     "3. 增量：已抓过的页面要重查找新增链接，传 `refresh: true`（结果按 URL 去重，旧页不会重复写）。范围可用 `include`/`exclude`（URL 正则）过滤；`sitemap: true` 从 sitemap.xml 发现 URL；429/5xx 自动重试退避；refresh 会带 ETag/Last-Modified 条件请求（304 未变更不重写）。",
-    "4. 结果 JSONL 每行一页：url、depth、title、chars、excerpt、fetchedAt、markdownFile；完整 Markdown 全文另存 `<output>.pages/*.md`。需要结构化字段就传 `fields`（对页面 HTML 做正则）；JS 渲染的站点传 `render: true`（可配 `wait_ms`）。**把输出文件当交付物**，最终回复里写明产出路径与统计。",
+    "4. 结果 JSONL 每行一页：url、depth、title、chars、excerpt、fetchedAt、markdownFile；完整 Markdown 全文另存 `<output>.pages/*.md`。需要结构化字段就传 `fields`（`pattern` 正则或 `selector` 简单 CSS 选择器，可用 `attr` 取属性）；`jsonld: true` 抽 JSON-LD；`cookies`/`headers` 可带登录态；JS 渲染的站点传 `render: true`（可配 `wait_ms`）。**把输出文件当交付物**，最终回复里写明产出路径与统计。",
     "5. `crawl_site` 已按 robots.txt 与同域限速执行（可设 `concurrency` 并发）；不要自己绕开它去并发硬抓。",
     "6. 长期/定时抓取：告诉用户用独立入口 `npm run crawl-job -- job.json --every <秒>`（不经过对话，每轮自动 refresh 增量）。",
     "",

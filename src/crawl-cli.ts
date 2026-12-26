@@ -53,6 +53,9 @@ export function normalizeJob(raw: JobFile): CrawlJob & { workspace?: string } {
   if (typeof raw.concurrency === "number") job.concurrency = raw.concurrency;
   if (raw.fields && typeof raw.fields === "object") job.fields = raw.fields;
   if (typeof raw.render === "boolean") job.render = raw.render;
+  if (typeof raw.jsonld === "boolean") job.jsonld = raw.jsonld;
+  if (typeof raw.cookies === "boolean") job.cookies = raw.cookies;
+  if (raw.headers && typeof raw.headers === "object") job.headers = raw.headers as Record<string, string>;
   const waitMs = raw.waitMs ?? raw.wait_ms;
   if (typeof waitMs === "number") job.waitMs = waitMs;
   if (Array.isArray(raw.include)) job.include = raw.include.filter((x): x is string => typeof x === "string");

@@ -30,7 +30,7 @@ Geass 的默认口径是一个**调研 + 爬取 agent**：单页深读用 `fetch
 - 并发：`concurrency`（默认 1，上限 4）
 - 结果：JSONL 追加落盘到 `output`（默认 `crawl/<host>.jsonl`），一行一页：
   `url` / `depth` / `title` / `chars` / `excerpt` / `fetchedAt` / `markdownFile`；
-  **每页完整 Markdown 全文**另存 `<output>.pages/*.md`；`fields` 可对页面 HTML 做正则抽字段
+  **每页完整 Markdown 全文**另存 `<output>.pages/*.md`；`fields` 支持正则 `pattern` 或简单 CSS 选择器 `selector`/`attr`（tag/#id/.class/[attr]）；`jsonld: true` 把页面 JSON-LD 放进记录 `jsonLd`；`cookies: true` 同一次运行保留 cookie；`headers` 可加自定义请求头
 - `render: true`：用真实浏览器（本机 Edge/Chrome 无头，复用 `DSH_BROWSER_PROFILE`）渲染后再取 DOM，
   JS 渲染的站点用；`wait_ms` 控制 JS 等待（默认 6000，1s–20s）
 - 礼貌与健壮：robots.txt 的 `Crawl-delay` 也生效（与 `rate_limit_ms` 取大者）；
@@ -163,6 +163,10 @@ tests/                       单测
 - **统一提示词口径**：交互入口与无头入口共用同一份主体提示词（`buildBenchPrompt`），交互入口只追加「交互模式补充」（文件 / 链接 / 图片的交付细节）。
 - **预算**：默认 24 轮 / 100k 输入 token / 24 次检索（`CRAWLER_PROFILE`）。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS`、`KUN_TOOL_TIMEOUT_MS` 覆盖，无需改代码。
 - **思考只给要点**：推理模型对简单问题也会写一长段自我检查，所以 `foldThought()` 只展示前 3 句 + 最后 1 句；`KUN_HIDE_THOUGHT=1` 可完全关掉思考块。完整推理仍留在会话事件流里，可回查。
+
+## License
+
+MIT — 见 [LICENSE](LICENSE)。
 
 ## 安全
 

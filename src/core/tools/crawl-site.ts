@@ -254,6 +254,59 @@ function robotsCrawlDelay(robots: string): number | undefined {
   return delay;
 }
 
+/** 简单 CSS 选择器：tag / #id / .class / tag.class / [attr=value]；取第一个匹配元素。 */
+function selectByCss(html: string, selector: string, attr?: string): string | null {
+  const token = selector.trim().split(/\s+/).pop() ?? selector.trim();
+  if (!token) return null;
+  const head = /^([a-zA-Z0-9*:-]*)(.*)$/.exec(token);
+  const tag = (head?.[1] ?? "").replace("*", "") || "[a-zA-Z][a-zA-Z0-9:-]*";
+  const rest = head?.[2] ?? "";
+  const id = /#([\w-]+)/.exec(rest)?.[1];
+  const classes = [...rest.matchAll(/\.([\w-]+)/g)].map((m) => m[1]!);
+  const attrsRequirement = /\[([\w:-]+)(?:\s*=\s*["']?([^"'\]]*)["']?)?\]/.exec(rest);
+
+  const re = new RegExp(`<(${tag})\\b([^>]*)>([\\s\\S]*?)<\\/\\1>`, "gi");
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null && match[0].length > 0) {
+    const attrs = match[2] ?? "";
+    if (id) {
+      if (!new RegExp(`\\bid\\s*=\\s*["']${id}["']`, "i").test(attrs)) continue;
+    }
+    if (classes.length > 0) {
+      const classValue = /\bclass\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? "";
+      const classTokens = classValue.split(/\s+/);
+      if (!classes.every((cls) => classTokens.includes(cls))) continue;
+    }
+    if (attrsRequirement) {
+      const attrRe = new RegExp(`\\b${attrsRequirement[1]}\\s*=\\s*["']([^"']*)["']`, "i");
+      const found = attrRe.exec(attrs)?.[1];
+      if (attrsRequirement[2] !== undefined) {
+        if (found !== attrsRequirement[2]) continue;
+      } else if (found === undefined) continue;
+    }
+    if (attr) {
+      const value = new RegExp(`\\b${attr}\\s*=\\s*["']([^"']*)["']`, "i").exec(attrs)?.[1];
+      return value !== undefined ? stripTagsLite(value) : null;
+    }
+    return stripTagsLite(match[3] ?? "");
+  }
+  return null;
+}
+
+/** 抽取 <script type="application/ld+json"> 里的 JSON-LD（最多 20 个）。 */
+function extractJsonLd(html: string): unknown[] {
+  const out: unknown[] = [];
+  const re = /<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null && out.length < 20) {
+    try {
+      out.push(JSON.parse((match[1] ?? "").trim()));
+    } catch {
+      // 坏的 JSON-LD 跳过
+    }
+  }
+  return out;
+}
 function stripTagsLite(s: string): string {
   return s
     .replace(/<[^>]+>/g, " ")
@@ -335,12 +388,23 @@ export interface CrawlJob {
   maxRetries?: number;
   /** 重试退避基数（毫秒，指数退避 1x/2x/4x…；默认 500）。 */
   retryBaseMs?: number;
+  /** 把页面里的 JSON-LD（script type=application/ld+json）解析后放进记录 jsonLd 字段。 */
+  jsonld?: boolean;
+  /** 额外请求头（如 Cookie / Authorization）；注意不要把密钥写进日志。 */
+  headers?: Record<string, string>;
+  /** 同一次运行内保留 cookie（Set-Cookie → 后续请求 Cookie），默认 false。 */
+  cookies?: boolean;
 }
 
 export interface FieldSpec {
-  pattern: string;
+  /** 正则抽取（对页面 HTML） */
+  pattern?: string;
   group?: number;
   flags?: string;
+  /** 简单 CSS 选择器（tag / #id / .class / tag.class / [attr] / 尾段 token），取第一个匹配元素的文本 */
+  selector?: string;
+  /** 配合 selector：取该元素的属性值（如 href / src） */
+  attr?: string;
 }
 
 export async function runCrawl(
@@ -427,6 +491,9 @@ export async function runCrawl(
   } catch {
     // 没有缓存文件
   }
+  const cookieJar = new Map<string, Map<string, string>>();
+  const extraHeaders = job.headers && typeof job.headers === "object" ? job.headers : {};
+  const useCookies = job.cookies === true;
   const robotsByOrigin = new Map<string, RobotsFetchResult>();
   const nextAllowedByHost = new Map<string, number>();
   let fetchedThisRun = 0;
@@ -546,6 +613,11 @@ export async function runCrawl(
               "user-agent": UA,
               accept: "text/html,application/xhtml+xml",
             };
+            for (const [name, value] of Object.entries(extraHeaders)) headers[name.toLowerCase()] = String(value);
+            if (useCookies) {
+              const jar = cookieJar.get(url.hostname);
+              if (jar && jar.size > 0) headers.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+            }
             const cached = httpCache[value];
             if (cached?.etag) headers["if-none-match"] = cached.etag;
             if (cached?.lastModified) headers["if-modified-since"] = cached.lastModified;
@@ -580,6 +652,16 @@ export async function runCrawl(
         const etag = response.headers.get("etag");
         const lastModified = response.headers.get("last-modified");
         httpCache[value] = { ...(etag ? { etag } : {}), ...(lastModified ? { lastModified } : {}) };
+        if (useCookies) {
+          const setCookies = (response.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
+          const jar = cookieJar.get(url.hostname) ?? new Map<string, string>();
+          for (const raw of setCookies) {
+            const pair = raw.split(";")[0] ?? "";
+            const eq = pair.indexOf("=");
+            if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+          }
+          if (jar.size > 0) cookieJar.set(url.hostname, jar);
+        }
         const buffer = Buffer.from(await response.arrayBuffer());
         const decoded = decodeHtml(buffer, response.headers.get("content-type") ?? "");
         html = decoded.html;
@@ -615,14 +697,24 @@ export async function runCrawl(
             const fields: Record<string, string | null> = {};
             for (const [name, spec] of Object.entries(job.fields)) {
               try {
-                const matchField = new RegExp(spec.pattern, spec.flags ?? "").exec(html);
-                const captured = matchField?.[spec.group ?? 1];
-                fields[name] = captured !== undefined ? String(captured).trim() : null;
+                if (spec.selector) {
+                  fields[name] = selectByCss(html, spec.selector, spec.attr);
+                } else if (spec.pattern) {
+                  const matchField = new RegExp(spec.pattern, spec.flags ?? "").exec(html);
+                  const captured = matchField?.[spec.group ?? 1];
+                  fields[name] = captured !== undefined ? String(captured).trim() : null;
+                } else {
+                  fields[name] = null;
+                }
               } catch {
                 fields[name] = null;
               }
             }
             record.fields = fields;
+          }
+          if (job.jsonld) {
+            const ld = extractJsonLd(html);
+            if (ld.length > 0) record.jsonLd = ld;
           }
           await appendFile(outputAbs, `${JSON.stringify(record)}\n`, "utf8");
         }
@@ -711,17 +803,21 @@ export const crawlSiteTool: Tool = {
         retry_base_ms: { type: "number", description: "重试退避基数（毫秒，指数退避），默认 500" },
         fields: {
           type: "object",
-          description: "可选：自定义字段抽取，{字段名:{pattern:正则, group?:捕获组, flags?:标志}}，对页面 HTML 匹配第一条，写入记录的 fields 对象",
+          description: "可选：自定义字段抽取，{字段名:{pattern?:正则, selector?:简单CSS选择器, attr?:取属性, group?, flags?}}，写入记录的 fields 对象（selector 支持 tag/#id/.class/tag.class/[attr]）",
           additionalProperties: {
             type: "object",
             properties: {
               pattern: { type: "string" },
+              selector: { type: "string" },
+              attr: { type: "string" },
               group: { type: "number" },
               flags: { type: "string" },
             },
-            required: ["pattern"],
           },
         },
+        jsonld: { type: "boolean", description: "true 时把页面的 JSON-LD (application/ld+json) 解析后放进记录 jsonLd 字段" },
+        headers: { type: "object", description: "额外请求头（如 Cookie/Authorization）；键值都应是字符串" },
+        cookies: { type: "boolean", description: "true 时同一次运行内保留 Set-Cookie 并随后续请求发送" },
       },
       required: ["seed"],
       additionalProperties: false,
@@ -755,6 +851,11 @@ export const crawlSiteTool: Tool = {
           ...(typeof args.max_retries === "number" ? { maxRetries: args.max_retries } : {}),
           ...(typeof args.retry_base_ms === "number" ? { retryBaseMs: args.retry_base_ms } : {}),
           ...(args.fields && typeof args.fields === "object" ? { fields: args.fields as Record<string, FieldSpec> } : {}),
+          ...(typeof args.jsonld === "boolean" ? { jsonld: args.jsonld } : {}),
+          ...(typeof args.cookies === "boolean" ? { cookies: args.cookies } : {}),
+          ...(args.headers && typeof args.headers === "object"
+            ? { headers: args.headers as Record<string, string> }
+            : {}),
         },
         { workspace: ctx.workspace, ...(ctx.signal ? { signal: ctx.signal } : {}) },
       );

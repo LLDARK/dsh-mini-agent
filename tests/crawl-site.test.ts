@@ -292,3 +292,55 @@ test("crawl_site：ETag 条件请求 → 304 未变更不再重复写", async ()
     server.close();
   }
 });
+
+test("crawl_site：CSS 选择器字段 + JSON-LD + cookie jar", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-css-"));
+  let cookieSeen = "";
+  const aHtml = `<html><body><h1>标题 X</h1><a class="dl" href="https://x.example/file.pdf">PDF</a>
+    <script type="application/ld+json">{"@type":"Article","name":"JSONLD_OK"}</script>
+    <a href="/b">b</a></body></html>`;
+  const server = createServer((req, res) => {
+    const u = req.url ?? "/";
+    if (u === "/robots.txt") { res.writeHead(404); res.end("no"); return; }
+    if (u === "/a") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "set-cookie": "sid=abc123; Path=/" });
+      res.end(aHtml);
+      return;
+    }
+    if (u === "/b") {
+      cookieSeen = String(req.headers.cookie ?? "");
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(page([]));
+      return;
+    }
+    res.writeHead(404);
+    res.end("no");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    await runCrawl(
+      {
+        seed: `${base}/a`,
+        maxPages: 5,
+        rateLimitMs: 0,
+        cookies: true,
+        jsonld: true,
+        fields: { title: { selector: "h1" }, pdf: { selector: "a.dl", attr: "href" } },
+        output: "x.jsonl",
+      },
+      { workspace },
+    );
+    const records = readFileSync(join(workspace, "x.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(records[0].fields.title, "标题 X");
+    assert.equal(records[0].fields.pdf, "https://x.example/file.pdf");
+    assert.equal(records[0].jsonLd[0].name, "JSONLD_OK");
+    assert.match(cookieSeen, /sid=abc123/, "cookie 应随第二次请求发送");
+  } finally {
+    server.close();
+  }
+});
