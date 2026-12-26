@@ -6,7 +6,7 @@
  *   → 有工具调用就逐个执行并回填结果 → 没有就结束。
  * 循环里不保存任何对话状态，所有状态都在 Session 的事件流里，所以随时可以中断重放。
  */
-import type { LlmProvider, ToolCall, ToolSchema } from "../types";
+import type { LlmProvider, LlmReply, ToolCall, ToolSchema } from "../types";
 import type { AgentEvent } from "../session/types";
 import { prepareContext, type PrepareOptions } from "../session/preparation";
 import { buildRepairDrafts } from "../session/repair";
@@ -307,13 +307,40 @@ export class AgentLoop {
           `[turn ${turn}] context ${prepared.messages.length} 条消息 / ~${prepared.estimatedTokens} tokens`,
         );
 
-        const reply = await this.provider.chat(
-          {
-            messages: prepared.messages,
-            tools: this.visibleSchemas(),
-          },
-          signal,
-        );
+        // 给本轮模型请求加一个「到 outOfTime 阈值就中断」的护栏：
+        // 慢请求若跨过阈值才返回，剩下的时间可能不够做收尾（会被 backstop 杀掉）。
+        let turnAbort: AbortController | undefined;
+        let turnTimer: ReturnType<typeof setTimeout> | undefined;
+        let turnSignal: AbortSignal | undefined = signal;
+        if (this.deadlineAt !== undefined) {
+          const msLeft = Math.max(50, this.deadlineAt - this.finalReserveMs - Date.now());
+          turnAbort = new AbortController();
+          turnSignal = signal ? AbortSignal.any([signal, turnAbort.signal]) : turnAbort.signal;
+          turnTimer = setTimeout(() => turnAbort?.abort(), msLeft);
+        }
+
+        let reply: LlmReply;
+        try {
+          reply = await this.provider.chat(
+            {
+              messages: prepared.messages,
+              tools: this.visibleSchemas(),
+            },
+            turnSignal,
+          );
+        } catch (error) {
+          if (turnAbort?.signal.aborted && !signal?.aborted) {
+            this.log("[loop] 时间预算用尽（本轮模型请求被截断），强制收尾");
+            const forced = await this.finalTurn(goal, this.finalInstruction(), signal);
+            if (forced) lastText = forced;
+            if (signal?.aborted) return cancelled();
+            this.session.append({ type: "turn.end", reason: "completed", turns });
+            return { text: lastText, turns, toolCalls, reason: "completed", files, links: withLinks(lastText) };
+          }
+          throw error;
+        } finally {
+          if (turnTimer) clearTimeout(turnTimer);
+        }
 
         // 记录本轮边界：从这里开始的事件才可能包含本轮的 tool_call
         turnStartIndex = this.session.all.length;
@@ -462,10 +489,20 @@ export class AgentLoop {
             this.log(`[tool] ${call.name} 超出调用预算，已拦截`);
             continue;
           }
+          // 工具也不能越过 outOfTime 阈值：到点就取消，给收尾留出时间。
+          let toolSignal: AbortSignal | undefined = signal;
+          if (this.deadlineAt !== undefined) {
+            const msLeft = this.deadlineAt - this.finalReserveMs - Date.now();
+            if (msLeft <= 0) {
+              this.appendCancelledCall(call, "时间预算用尽，尚未执行");
+              continue;
+            }
+            toolSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(msLeft)]) : AbortSignal.timeout(msLeft);
+          }
           let content: string;
           let callOk = true;
           try {
-            const outcome = await this.executeTool(withFocus(call, goal), files, signal);
+            const outcome = await this.executeTool(withFocus(call, goal), files, toolSignal);
             content = outcome.content;
             callOk = outcome.ok;
             pendingImages = outcome.images ?? [];
