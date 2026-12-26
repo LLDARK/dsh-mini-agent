@@ -26,7 +26,7 @@ interface SearchHit {
   backend: string;
 }
 
-type BackendName = "bing" | "deepseek" | "tavily" | "serper";
+type BackendName = "bing" | "so" | "deepseek" | "tavily" | "serper";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
@@ -133,6 +133,39 @@ async function searchBing(query: string, count: number, signal: AbortSignal): Pr
   return html;
 }
 
+/** 后端：360 搜索（免 key 的 HTML 结果页）。Bing 不可用或结果太差时的免费兜底。 */
+async function searchSo360(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const url = `https://www.so.com/s?q=${encodeURIComponent(query)}`;
+  const response = await fetch(url, {
+    headers: { "user-agent": UA, "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" },
+    signal,
+    redirect: "follow",
+  });
+  if (!response.ok) throw new Error(`360 ${response.status}`);
+  const html = await response.text();
+  const hits: SearchHit[] = [];
+  for (const block of html.match(/<li class="res-list[\s\S]*?<\/li>/g) ?? []) {
+    const link = /<h3[^>]*>[\s\S]*?<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block);
+    if (!link) continue;
+    // 360 的 href 是跳转链接；data-mdurl 才是真实目标地址
+    const mdUrl = /data-mdurl="([^"]+)"/.exec(block)?.[1];
+    const urlValue = decodeEntities(mdUrl ?? link[1] ?? "").trim();
+    if (!/^https?:\/\//i.test(urlValue)) continue;
+    const desc =
+      /<p class="res-desc"[^>]*>([\s\S]*?)<\/p>/.exec(block)?.[1] ??
+      /data-result-summary[^>]*>([\s\S]*?)<\/span>/.exec(block)?.[1] ??
+      "";
+    hits.push({
+      title: stripTags(link[2] ?? ""),
+      url: urlValue,
+      snippet: stripTags(desc),
+      backend: "so",
+    });
+    if (hits.length >= count) break;
+  }
+  return hits;
+}
+
 /** 后端 2：DeepSeek 官方 Search API */
 async function searchDeepseek(query: string, count: number, signal: AbortSignal): Promise<SearchHit[]> {
   // 联网工具走 DeepSeek 官方接口，用独立的 tools key（可与对话模型 key 不同）
@@ -203,6 +236,7 @@ async function searchSerper(query: string, count: number, signal: AbortSignal): 
 
 const BACKENDS: Record<BackendName, (q: string, n: number, s: AbortSignal) => Promise<SearchHit[]>> = {
   bing: searchBing,
+  so: searchSo360,
   deepseek: searchDeepseek,
   tavily: searchTavily,
   serper: searchSerper,
@@ -211,6 +245,7 @@ const BACKENDS: Record<BackendName, (q: string, n: number, s: AbortSignal) => Pr
 /** 后端是否可用：bing 永远可用，其余看有没有 key。 */
 function backendAvailable(name: BackendName): boolean {
   if (name === "bing") return true;
+  if (name === "so") return true;
   if (name === "deepseek") return Boolean(process.env.DEEPSEEK_TOOLS_API_KEY ?? process.env.DEEPSEEK_API_KEY);
   if (name === "tavily") return Boolean(process.env.TAVILY_API_KEY);
   if (name === "serper") return Boolean(process.env.SERPER_API_KEY);
@@ -335,7 +370,7 @@ export const webSearchTool: Tool = {
   schema: {
     name: "web_search",
     description:
-      "联网搜索实时网页信息。支持多搜索后端：bing、deepseek、tavily，以及 fusion（融合全部可用后端并去重）。返回标题、链接、摘要和网页正文。需要外部信息时优先用它，不要凭记忆编造。",
+      "联网搜索实时网页信息。支持多搜索后端：bing、360(so)、serper、tavily、deepseek，以及 fusion（融合全部可用后端并去重；某个后端失败会自动用其它后端兜底）。返回标题、链接、摘要和网页正文。需要外部信息时优先用它，不要凭记忆编造。",
     parameters: {
       type: "object",
       properties: {
@@ -346,8 +381,8 @@ export const webSearchTool: Tool = {
         count: { type: "number", description: "返回结果条数，1-8，建议 5（调大只会让返回更长，不保证更准）。" },
         backend: {
           type: "string",
-          enum: ["bing", "deepseek", "tavily", "fusion"],
-          description: "指定搜索后端（bing/deepseek/tavily/serper/fusion）；不传则用环境变量 SEARCH_BACKEND（默认 fusion）。",
+          enum: ["bing", "so", "deepseek", "tavily", "serper", "fusion"],
+          description: "指定搜索后端（bing/so/deepseek/tavily/serper/fusion）；不传则用环境变量 SEARCH_BACKEND（默认 fusion）。",
         },
       },
       required: ["query"],
@@ -365,8 +400,8 @@ export const webSearchTool: Tool = {
     const signal = ctx.signal ?? AbortSignal.timeout(40_000);
 
     try {
-      let hits: SearchHit[];
-      let used: string[];
+      let hits: SearchHit[] = [];
+      let used: string[] = [];
       let failed: string[] = [];
 
       if (requested === "fusion") {
@@ -380,13 +415,34 @@ export const webSearchTool: Tool = {
       } else {
         const name = requested as BackendName;
         if (!(name in BACKENDS)) {
-          return { ok: false, content: `未知后端：${requested}（可选 bing/deepseek/tavily/fusion）` };
+          return { ok: false, content: `未知后端：${requested}（可选 bing/so/deepseek/tavily/serper/fusion）` };
         }
+        let primaryFailed = "";
         if (!backendAvailable(name)) {
-          return { ok: false, content: `后端 ${name} 不可用：缺少对应的 API Key` };
+          primaryFailed = `${name} 不可用：缺少对应的 API Key`;
+        } else {
+          try {
+            hits = await BACKENDS[name](query, count, withTimeout(signal, BACKEND_TIMEOUT_MS * 2));
+          } catch (error) {
+            primaryFailed = `${name}: ${String((error as Error)?.message ?? error).slice(0, 120)}`;
+            hits = [];
+          }
         }
-        hits = await BACKENDS[name](query, count, withTimeout(signal, BACKEND_TIMEOUT_MS * 2));
-        used = [name];
+        if (hits.length === 0) {
+          // 指定后端失败 / 没结果：用其余可用后端兜底（Bing、360 免 key）
+          if (primaryFailed) failed.push(primaryFailed);
+          const fused = await searchFusion(query, count, signal);
+          if (fused.used.length > 0) {
+            hits = fused.hits;
+            used = fused.used;
+            failed = failed.concat(fused.failed);
+          } else {
+            used = [name];
+            failed = failed.concat(fused.failed);
+          }
+        } else {
+          used = [name];
+        }
       }
 
       const content = [
@@ -408,4 +464,4 @@ export const webSearchTool: Tool = {
 };
 
 /** 供测试与自测脚本使用：直接调某个后端，不经过 ToolRegistry。 */
-export const __testing = { searchBing, searchBingRss, searchBingHtml, searchFusion };
+export const __testing = { searchBing, searchBingRss, searchBingHtml, searchSo360, searchFusion };
