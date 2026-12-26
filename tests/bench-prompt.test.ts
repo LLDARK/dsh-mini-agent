@@ -120,6 +120,11 @@ test("交付格式：只给答案，不写解释；出处只在题目要求时�
   assert.match(text, /不要写「依据」「推理过程」/);
 });
 
+test("交付格式：答案要覆盖题目问到的每个关键词/方面（防漏限定）", () => {
+  const text = prompt();
+  assert.match(text, /答案要把题目问到的每个关键词、每个方面都写全/);
+  assert.match(text, /宁可多写一个关键词，也不要漏/);
+});
 test("交付格式：第一行就是答案本身 + 完整性要求", () => {
   const text = prompt();
   assert.match(text, /第一行就是答案本身/);
