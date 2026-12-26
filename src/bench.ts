@@ -12,6 +12,7 @@
  * 这一层刻意做得很薄：解析 → 跑 → 打印。真正的逻辑都在 core/bench 里，
  * 这样 CLI、自测脚本、单元测试能测到同一份实现。
  */
+import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "./core/env";
@@ -48,6 +49,16 @@ async function main(): Promise<number> {
   delete process.env.DEEPSEEK_API_KEY;
   delete process.env.DEEPSEEK_TOOLS_API_KEY;
 
+  // Runner 会用自己的环境覆盖/清空 NO_PROXY，但不会改我们的 .env。
+  // 所以把「直连名单」放进 .env 的 DIRECT_HOSTS；这里在第一次 fetch 之前合并进
+  // process.env.NO_PROXY（undici 的代理是延迟创建的，此时设置仍然生效）。
+  const directHosts = (process.env.DIRECT_HOSTS ?? "").trim();
+  if (directHosts) {
+    const merged = [process.env.NO_PROXY, directHosts].filter((part) => part && part.trim()).join(",");
+    process.env.NO_PROXY = merged;
+    process.env.no_proxy = merged;
+  }
+
   // 平台用 MITM 代理注入临时 CA；部分 Runner 版本没有把信任链完整传给 Node，
   // 导致个别题一启动就 `无法验证 HTTPS 连接`。代理本身是平台自己的，这里放宽校验兜底。
   if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
@@ -62,9 +73,24 @@ async function main(): Promise<number> {
   }
 
   const scrub = redact(args.key);
+  const logFile = process.env.DSH_BENCH_LOG_FILE;
   const log = (message: string): void => {
-    process.stderr.write(`${scrub(message)}\n`);
+    const line = scrub(message);
+    process.stderr.write(`${line}\n`);
+    if (logFile) {
+      try {
+        appendFileSync(logFile, `${line}\n`, "utf8");
+      } catch {
+        // 日志写入失败不影响主流程
+      }
+    }
   };
+
+  // 诊断：Runner 是否把我们的 NO_PROXY 传进来了
+  log(
+    `[env] NO_PROXY=${(process.env.NO_PROXY ?? "(空)").slice(0, 400)} | ` +
+      `HTTPS_PROXY=${process.env.HTTPS_PROXY ?? "(空)"} | NODE_USE_ENV_PROXY=${process.env.NODE_USE_ENV_PROXY ?? "(空)"}`,
+  );
 
   try {
     const outcome = await runBench({

@@ -112,3 +112,10 @@ test("人名回译要求中文原始来源，禁止从拼音猜字（长安大�
   assert.match(text, /不要自己从拼音回译/);
   assert.match(text, /中文写法未确认/);
 });
+
+test("答案形态跟着题目走：单值题只写值，表格题该长就长", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /答案形态由题目决定,该短就短、该长就长|答案形态由题目决定，该短就短、该长就长/);
+  assert.match(text, /只有那个值本身/);
+  assert.match(text, /该长就长/);
+});

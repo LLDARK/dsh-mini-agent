@@ -35,6 +35,7 @@ internal static class DshLauncher
         };
         Log(logPath, "=== start " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===");
         Log(logPath, "base=" + root + " cwd=" + SafeCurrentDirectory() + " args=" + args.Length);
+        Log(logPath, "argv=" + DescribeArgs(args));
 
         string node = FindNode(root, logPath);
         if (string.IsNullOrEmpty(node))
@@ -287,6 +288,27 @@ internal static class DshLauncher
             return name + "=" + safe;
         }
         return "(none)";
+    }
+
+    /// <summary>记录收到的参数（key 与 baseurl 的敏感部分脱敏），便于排查题目内容。</summary>
+    private static string DescribeArgs(string[] args)
+    {
+        var parts = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i] ?? "";
+            if (a == "--key" || a == "--baseurl")
+            {
+                string masked = i + 1 < args.Length && a == "--key" ? "***" : (i + 1 < args.Length ? args[i + 1] : "");
+                parts.Add(a + " " + masked);
+                i++;
+                continue;
+            }
+            string one = a.Replace("\r", " ").Replace("\n", " ");
+            if (one.Length > 3000) one = one.Substring(0, 3000) + "…(截断)";
+            parts.Add(one);
+        }
+        return string.Join(" | ", parts);
     }
 
     private static string Tail(string text, int max)
