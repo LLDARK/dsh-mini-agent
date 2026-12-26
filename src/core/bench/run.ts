@@ -17,13 +17,14 @@ import { AgentLoop } from "../agent-loop";
 import { DeepSeekProvider } from "../llm/client";
 import { Session } from "../session";
 import { ToolRegistry } from "../tools/registry";
-import { CORE_TOOLS, createCrawlerRegistry } from "../crawler-profile";
+import { createCrawlerRegistry } from "../crawler-profile";
 import { fetchPageTool } from "../tools/fetch-page";
 import { extractLinksTool } from "../tools/extract-links";
 import { readFileTool, writeFileTool } from "../tools/fs-tools";
 import { webSearchTool } from "../tools/web-search";
 import type { BenchArgs } from "./args";
 import { buildBenchPrompt } from "./prompt";
+import { selectBenchCoreTools } from "./toolset";
 import { buildTrace, serializeTrace, validateTrace } from "./trace";
 import { collectImageAttachments } from "./attachments";
 import { debugEnabled, dumpDebug } from "./debug";
@@ -146,7 +147,7 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     persistReasoning: true,
     // 渐进式披露：初始只暴露核心工具，其余通过 load_tools 按需启用
     progressiveTools: true,
-    coreTools: [...CORE_TOOLS],
+    // 按题面裁剪首轮核心工具：纯问答只给 web_search + fetch_page（其余走 load_tools）\n    coreTools: selectBenchCoreTools(options.args.prompt),
     maxInputTokens: 100_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {

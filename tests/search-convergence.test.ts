@@ -212,7 +212,7 @@ test("提示词与注入文本都不含任何具体题目词", () => {
   for (const banned of ["邵艾伦", "孙浩然", "喝大水", "练薄肌", "睡大觉", "UIUC", "伊利诺伊"]) {
     assert.equal(prompt.includes(banned), false, `提示词不应出现「${banned}」`);
   }
-  assert.match(prompt, /只搜不抓等于没查/, "应有通用规则");
+  assert.match(prompt, /摘要已直接写出具体答案时，可以直接作答/, "应有通用规则");
   assert.match(prompt, /仅二手摘要，未核实/, "应给出标注口径");
 });
 test("抓取失败后继续搜索 5 次：触发收敛且只一次", async () => {
