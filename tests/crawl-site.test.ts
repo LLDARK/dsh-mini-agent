@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -81,6 +81,11 @@ test("crawl_site：BFS 抓同站页面、遵守 robots、结果落盘", async ()
     const urls = lines.map((line) => JSON.parse(line).url);
     assert.ok(urls.some((u) => u.endsWith("/a")));
     assert.ok(!urls.some((u) => u.endsWith("/private")), "robots 禁止的页面不应写入结果");
+    // 每页完整 Markdown 落盘
+    const firstRecord = JSON.parse(lines[0]!);
+    assert.match(firstRecord.markdownFile, /\.pages\//);
+    assert.ok(existsSync(join(workspace, firstRecord.markdownFile)), "markdownFile 应真实存在");
+    assert.ok(readFileSync(join(workspace, firstRecord.markdownFile), "utf8").length > 100);
 
     const status = await crawlStatusTool.run(
       { seed: `${base}/a`, output: "out/pages.jsonl" },

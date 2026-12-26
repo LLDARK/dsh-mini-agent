@@ -10,10 +10,12 @@
  *
  * 只抓 https（本机回环地址除外）：明文 HTTP 会被平台代理拦下并中止整题。
  */
+import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 
 import { decodeHtml, htmlToText } from "./fetch-page";
+import { renderHtml } from "./render-page";
 import type { Tool, ToolResult } from "../types";
 
 const UA = "GeassCrawler/0.1 (+crawl_site)";
@@ -164,6 +166,55 @@ async function loadRobots(origin: string, signal?: AbortSignal): Promise<string>
   }
 }
 
+function stripTagsLite(s: string): string {
+  return s
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * 极简 HTML → Markdown（无依赖）：
+ * 标题 `#`、链接 `[text](url)`、列表 `-`、表格单元格 ` | `、段落换行。
+ * 用于给每页保存 LLM-ready 的全文（JSONL 记录里只留 excerpt + 指针）。
+ */
+export function htmlToMarkdown(html: string): string {
+  let doc = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, " ");
+  const title = stripTagsLite(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(doc)?.[1] ?? "");
+
+  for (let level = 1; level <= 6; level += 1) {
+    const re = new RegExp(`<h${level}[^>]*>([\\s\\S]*?)</h${level}>`, "gi");
+    doc = doc.replace(re, (_m, inner: string) => `\n\n${"#".repeat(level)} ${stripTagsLite(inner)}\n\n`);
+  }
+  doc = doc.replace(
+    /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+    (match, href: string, inner: string) => {
+      const url = /^(https?:|mailto:)/i.test(href) ? href : "";
+      const label = stripTagsLite(inner) || url;
+      return url ? `[${label}](${url})` : label || match;
+    },
+  );
+  doc = doc
+    .replace(/<li\b[^>]*>/gi, "\n- ")
+    .replace(/<\/li>/gi, "\n")
+    .replace(/<\/?(?:td|th)[^>]*>/gi, " | ")
+    .replace(/<\/tr>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|section|article|tr|h[1-6]|blockquote|pre)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+
+  doc = stripTagsLite(doc).replace(/\| \|/g, " | ").replace(/\n{3,}/g, "\n\n").trim();
+  return title ? `# ${title}\n\n${doc}` : doc;
+}
 export interface CrawlJob {
   seed: string;
   allowHosts?: string[];
@@ -182,6 +233,10 @@ export interface CrawlJob {
   concurrency?: number;
   /** 自定义字段抽取：{ 字段名: { pattern, group?, flags? } }，对页面 HTML 做正则匹配。 */
   fields?: Record<string, FieldSpec>;
+  /** 用真实浏览器（本机 Edge/Chrome 无头）渲染页面后再取 DOM（JS 站点用）。默认 false。 */
+  render?: boolean;
+  /** render 时的 JS 等待毫秒数（默认 6000，1s–20s）。 */
+  waitMs?: number;
 }
 
 export interface FieldSpec {
@@ -205,8 +260,11 @@ export async function runCrawl(
   const rateLimitMs = Math.max(0, Number(job.rateLimitMs ?? DEFAULT_RATE_LIMIT_MS) || 0);
   const match = (job.match ?? "").trim().toLowerCase();
   const concurrency = Math.min(4, Math.max(1, Math.floor(Number(job.concurrency ?? 1) || 1)));
+  const render = job.render === true;
+  const waitMs = Math.min(20_000, Math.max(1000, Number(job.waitMs ?? 6000) || 6000));
 
   const { outputAbs, stateAbs, outputRel } = pathsFor(ctx.workspace, seedUrl.hostname, job.output);
+  const pagesDir = outputAbs.endsWith(".jsonl") ? `${outputAbs.slice(0, -6)}.pages` : `${outputAbs}.pages`;
 
   let state: CrawlState = {
     version: 1,
@@ -266,6 +324,7 @@ export async function runCrawl(
 
   await mkdir(dirname(outputAbs), { recursive: true });
   await mkdir(dirname(stateAbs), { recursive: true });
+  await mkdir(pagesDir, { recursive: true });
 
   const saveState = async () => {
     state.visited = [...visited];
@@ -325,36 +384,56 @@ export async function runCrawl(
     await rateGate(url.hostname);
 
     try {
-      const timeout = AbortSignal.timeout(20_000);
-      const composed = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
-      const response = await fetch(url, {
-        headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
-        signal: composed,
-        redirect: "follow",
-      });
-      visited.add(value);
-      state.depths = state.depths ?? {};
-      state.depths[value] = next.depth;
-      if (!response.ok) {
-        failedThisRun += 1;
-        state.failed += 1;
-        ctx.onLog?.(`[crawl] HTTP ${response.status}：${value}`);
-        return;
+      let html: string;
+      let finalUrl = value;
+      if (render) {
+        // JS 渲染路径：真实浏览器（本机 Edge/Chrome 无头）打开后再取 DOM
+        html = await renderHtml(value, waitMs, ctx.signal);
+        visited.add(value);
+        state.depths = state.depths ?? {};
+        state.depths[value] = next.depth;
+      } else {
+        const timeout = AbortSignal.timeout(20_000);
+        const composed = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+        const response = await fetch(url, {
+          headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
+          signal: composed,
+          redirect: "follow",
+        });
+        visited.add(value);
+        state.depths = state.depths ?? {};
+        state.depths[value] = next.depth;
+        if (!response.ok) {
+          failedThisRun += 1;
+          state.failed += 1;
+          ctx.onLog?.(`[crawl] HTTP ${response.status}：${value}`);
+          return;
+        }
+        const buffer = Buffer.from(await response.arrayBuffer());
+        const decoded = decodeHtml(buffer, response.headers.get("content-type") ?? "");
+        html = decoded.html;
+        finalUrl = response.url || value;
       }
-      const buffer = Buffer.from(await response.arrayBuffer());
-      const decoded = decodeHtml(buffer, response.headers.get("content-type") ?? "");
-      const { title, text } = htmlToText(decoded.html);
+
+      const { title, text } = htmlToText(html);
       const hits = !match || `${title}\n${text}`.toLowerCase().includes(match);
       if (hits) {
         matched += 1;
         if (!outputSeen.has(value)) {
           outputSeen.add(value);
+          // 完整 Markdown 全文落到 pages 目录；JSONL 记录里留 excerpt + 指针
+          const markdown = htmlToMarkdown(html);
+          const mdName = `${createHash("sha1").update(value).digest("hex").slice(0, 16)}.md`;
+          const mdPath = join(pagesDir, mdName);
+          await writeFile(mdPath, markdown, "utf8").catch(() => {});
           const record: Record<string, unknown> = {
             url: value,
             depth: next.depth,
             title,
             chars: text.length,
             excerpt: text.slice(0, 400),
+            markdownFile: relative(ctx.workspace, mdPath).replace(/\\/g, "/"),
+            markdownChars: markdown.length,
             fetchedAt: new Date().toISOString(),
           };
           // 自定义字段抽取（schema）：每个字段对页面 HTML 做一条正则
@@ -362,7 +441,7 @@ export async function runCrawl(
             const fields: Record<string, string | null> = {};
             for (const [name, spec] of Object.entries(job.fields)) {
               try {
-                const matchField = new RegExp(spec.pattern, spec.flags ?? "").exec(decoded.html);
+                const matchField = new RegExp(spec.pattern, spec.flags ?? "").exec(html);
                 const captured = matchField?.[spec.group ?? 1];
                 fields[name] = captured !== undefined ? String(captured).trim() : null;
               } catch {
@@ -378,7 +457,7 @@ export async function runCrawl(
       state.fetched += 1;
 
       if (next.depth < maxDepth) {
-        for (const link of extractLinks(decoded.html, response.url || value)) {
+        for (const link of extractLinks(html, finalUrl)) {
           if (visited.has(link)) continue;
           if (state.pending.some((item) => item.url === link)) continue;
           let linkUrl: URL;
@@ -390,8 +469,7 @@ export async function runCrawl(
           if (!hostAllowed(linkUrl, allowHosts, seedUrl.hostname)) continue;
           state.pending.push({ url: link, depth: next.depth + 1 });
         }
-      }
-    } catch (error) {
+      }    } catch (error) {
       failedThisRun += 1;
       state.failed += 1;
       visited.add(value);
@@ -429,7 +507,9 @@ export const crawlSiteTool: Tool = {
     name: "crawl_site",
     description:
       "按任务配置批量爬取一个站点：从种子页开始按广度优先跟随站内链接，遵守 robots.txt、按域名限速、按 URL 去重；" +
-      "结果按 JSONL 追加落盘，队列/已访问/已抓进度存检查点——再次调用会从断点续爬，只抓新增页面（增量）。" +
+      "结果按 JSONL 追加落盘，每页完整 Markdown 全文另存到 <output>.pages/*.md（记录里有 markdownFile 指针）；" +
+      "队列/已访问/已抓进度存检查点——再次调用会从断点续爬，只抓新增页面（增量）。" +
+      "render=true 时用真实浏览器（本机 Edge/Chrome 无头）渲染后再取 DOM，JS 渲染的站点用。" +
       "需要批量抓取栏目、公告列表或整站多个页面时用它，而不是一页一页 fetch_page。",
     parameters: {
       type: "object",
@@ -444,6 +524,8 @@ export const crawlSiteTool: Tool = {
         resume: { type: "boolean", description: "默认 true：沿用已有检查点续爬；false 表示丢弃旧断点从头开始" },
         refresh: { type: "boolean", description: "默认 false。true 时重新检查已访问页面找新增链接（结果按 URL 去重），用于增量更新" },
         concurrency: { type: "number", description: "并发抓取数，默认 1，上限 4；同域仍按 rate_limit_ms 限速" },
+        render: { type: "boolean", description: "默认 false。true 用真实浏览器（本机 Edge/Chrome 无头）渲染后再取 DOM——JS 渲染的站点用" },
+        wait_ms: { type: "number", description: "render=true 时的 JS 等待毫秒数，默认 6000，范围 1000–20000" },
         fields: {
           type: "object",
           description: "可选：自定义字段抽取，{字段名:{pattern:正则, group?:捕获组, flags?:标志}}，对页面 HTML 匹配第一条，写入记录的 fields 对象",
@@ -482,6 +564,8 @@ export const crawlSiteTool: Tool = {
           ...(typeof args.resume === "boolean" ? { resume: args.resume } : {}),
           ...(typeof args.refresh === "boolean" ? { refresh: args.refresh } : {}),
           ...(typeof args.concurrency === "number" ? { concurrency: args.concurrency } : {}),
+          ...(typeof args.render === "boolean" ? { render: args.render } : {}),
+          ...(typeof args.wait_ms === "number" ? { waitMs: args.wait_ms } : {}),
           ...(args.fields && typeof args.fields === "object" ? { fields: args.fields as Record<string, FieldSpec> } : {}),
         },
         { workspace: ctx.workspace, ...(ctx.signal ? { signal: ctx.signal } : {}) },

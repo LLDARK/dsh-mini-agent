@@ -140,6 +140,16 @@ function dumpDom(browser: string, url: string, waitMs: number, signal?: AbortSig
   });
 }
 
+/**
+ * 供 crawl_site 等其它模块复用的渲染入口：返回渲染后的完整 HTML。
+ * 找不到浏览器会抛错（由调用方决定是否回退 fetch）。
+ */
+export async function renderHtml(url: string, waitMs = DEFAULT_WAIT_MS, signal?: AbortSignal): Promise<string> {
+  const browser = findBrowser();
+  if (!browser) throw new Error("找不到可用的浏览器（Edge/Chrome）。可用 DSH_BROWSER_PATH 指定可执行文件路径。");
+  const clamped = Math.min(HARD_WAIT_MS, Math.max(1000, waitMs));
+  return dumpDom(browser, url, clamped, signal);
+}
 export const renderPageTool: Tool = {
   /** 浏览器启动 + 虚拟等待，默认给 40 秒。 */
   timeoutMs: 40_000,

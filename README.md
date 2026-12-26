@@ -29,7 +29,10 @@ Geass 的默认口径是一个**调研 + 爬取 agent**：单页深读用 `fetch
 - 同域限速：`rate_limit_ms`（默认 800ms），并发下也保证最小间隔
 - 并发：`concurrency`（默认 1，上限 4）
 - 结果：JSONL 追加落盘到 `output`（默认 `crawl/<host>.jsonl`），一行一页：
-  `url` / `depth` / `title` / `chars` / `excerpt` / `fetchedAt`；`fields` 可对页面 HTML 做正则抽字段
+  `url` / `depth` / `title` / `chars` / `excerpt` / `fetchedAt` / `markdownFile`；
+  **每页完整 Markdown 全文**另存 `<output>.pages/*.md`；`fields` 可对页面 HTML 做正则抽字段
+- `render: true`：用真实浏览器（本机 Edge/Chrome 无头，复用 `DSH_BROWSER_PROFILE`）渲染后再取 DOM，
+  JS 渲染的站点用；`wait_ms` 控制 JS 等待（默认 6000，1s–20s）
 - 检查点：同路径 `.state.json`（visited / pending / depths / 计数）→ 再次调用同参数**从断点续爬**；
   `refresh: true` 重查已访问页找新增链接（增量），按 URL 去重
 - `crawl_status`：只读检查点查看进度（已抓 / 跳过 / 失败 / 队列剩余）
