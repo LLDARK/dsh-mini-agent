@@ -98,7 +98,7 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     `17. ${CHART_RULE}`,
     `18. ${NAME_BACKTRANSLATION_RULE}`,
     `19. ${RESEARCH_RULE}`,
-    "20. **工具怎么选**：web_search 找线索 → fetch_page 读原文（截断时用 offset 续读；页面图表会自动附上）→ extract_links 批量抽目录/子链接 → enumerate_list 统计列表页（自动翻页 + 关键词/日期过滤）→ view_image 细看单张图 → youtube 查频道视频按播放量排序 → read_file / write_file 读写本地文件。",
+    "20. **工具怎么选**：web_search 找线索 → fetch_page 读原文（截断时用 offset 续读；页面图表会自动附上）→ extract_links 批量抽目录/子链接 → enumerate_list 统计列表页（自动翻页 + 关键词/日期过滤）→ crawl_site 批量爬同站多页（BFS、robots、限速、去重、断点续爬、JSONL 落盘）→ view_image 细看单张图 → youtube 查频道视频按播放量排序 → read_file / write_file 读写本地文件。",
     "",
     ...PERSON_RULES,
     "",
