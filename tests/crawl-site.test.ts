@@ -137,8 +137,9 @@ test("crawl_site：断点续爬 + 增量（第二次只抓新增页）", async (
     bLinked = ["/a", "/d"];
     const third = await runCrawl({ ...job, refresh: true }, { workspace });
     assert.equal(third.fetched, 3, "refresh 重查已访问页（/a /b）并抓到新增的 /d");
+    assert.equal(third.changed, 1, "/b 的正文（链接）变了，应记一次变更");
     const lines = readFileSync(join(workspace, "out/p.jsonl"), "utf8").trim().split("\n");
-    assert.equal(lines.length, 3, "旧页不重复写入，只多出 /d 这一行");
+    assert.equal(lines.length, 4, "未变的 /a 不重复写；/b 变更追加新行 + /d 新行 = 4");
     assert.ok(lines.some((line) => JSON.parse(line).url.endsWith("/d")));
   } finally {
     server.close();
@@ -340,6 +341,39 @@ test("crawl_site：CSS 选择器字段 + JSON-LD + cookie jar", async () => {
     assert.equal(records[0].fields.pdf, "https://x.example/file.pdf");
     assert.equal(records[0].jsonLd[0].name, "JSONLD_OK");
     assert.match(cookieSeen, /sid=abc123/, "cookie 应随第二次请求发送");
+  } finally {
+    server.close();
+  }
+});
+
+test("crawl_site：refresh 时内容变化 → 写新记录（changed + 新 markdown）", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-changed-"));
+  let version = 1;
+  const server = createServer((req, res) => {
+    if (req.url === "/robots.txt") { res.writeHead(404); res.end("no"); return; }
+    if (req.headers["if-none-match"] === `"v${version}"`) { res.writeHead(304); res.end(); return; }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", etag: `"v${version}"` });
+    res.end(`<html><body><h1>第${version}版</h1><p>正文 CHANGED_V${version} ${"x".repeat(50)}</p></body></html>`);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const job = { seed: `http://127.0.0.1:${port}/a`, maxPages: 2, rateLimitMs: 0, output: "c.jsonl" };
+  try {
+    const first = await runCrawl(job, { workspace });
+    assert.equal(first.fetched, 1);
+    assert.equal(first.changed, 0);
+
+    version = 2;
+    const second = await runCrawl({ ...job, refresh: true }, { workspace });
+    assert.equal(second.changed, 1, "内容变化应计入 changed");
+    assert.equal(second.notModified, 0);
+    const records = readFileSync(join(workspace, "c.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(records.length, 2, "变更后追加一条新记录");
+    assert.equal(records[1].changed, true);
+    assert.match(readFileSync(join(workspace, records[1].markdownFile), "utf8"), /CHANGED_V2/);
   } finally {
     server.close();
   }

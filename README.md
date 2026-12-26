@@ -37,7 +37,7 @@ Geass 的默认口径是一个**调研 + 爬取 agent**：单页深读用 `fetch
   robots 5xx/429/网络错误 → 保守视为禁止；429/5xx 指数退避重试（`max_retries` 默认 2，`retry_base_ms` 默认 500）
 - 范围发现：`include` / `exclude`（URL 正则）；`sitemap: true` 从 `/sitemap.xml`（含 robots 的 `Sitemap:` 行、sitemap index）发现 URL
 - 缓存与去重：refresh 时带 `ETag` / `Last-Modified`（304 未变更不重写）；
-  同内容哈希的页面只写一次（记录含 `contentHash`）
+  同内容哈希的页面只写一次（记录含 `contentHash`）；**refresh 时内容哈希变了** → 再追加一条记录并标 `changed: true`（同 URL 取最新一条）
 - 检查点：同路径 `.state.json`（visited / pending / depths / 计数）→ 再次调用同参数**从断点续爬**；
   `refresh: true` 重查已访问页找新增链接（增量），按 URL 去重
 - `crawl_status`：只读检查点查看进度（已抓 / 跳过 / 失败 / 队列剩余）

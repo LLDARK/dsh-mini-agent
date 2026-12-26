@@ -47,6 +47,8 @@ export interface CrawlSummary {
   failed: number;
   /** 条件请求返回 304（内容未变更）的页数 */
   notModified: number;
+  /** refresh 时发现内容变更（contentHash 变了）的页数 */
+  changed: number;
   pending: number;
   output: string;
   state: string;
@@ -461,6 +463,7 @@ export async function runCrawl(
   const visited = new Set(state.visited);
   const outputSeen = new Set<string>();
   const contentHashes = new Set<string>();
+  const existingHash = new Map<string, string>();
   try {
     const existing = await readFile(outputAbs, "utf8");
     for (const line of existing.split("\n")) {
@@ -468,6 +471,7 @@ export async function runCrawl(
       try {
         const record = JSON.parse(line) as { url?: string; contentHash?: string };
         if (record.url) outputSeen.add(record.url);
+        if (record.url && record.contentHash) existingHash.set(record.url, record.contentHash);
         if (record.contentHash) contentHashes.add(record.contentHash);
       } catch {
         // 忽略坏行
@@ -501,6 +505,7 @@ export async function runCrawl(
   let skippedThisRun = 0;
   let failedThisRun = 0;
   let notModifiedThisRun = 0;
+  let changedThisRun = 0;
 
   // sitemap 发现：把 /sitemap.xml（及 robots 里的 Sitemap: 行）里的 URL 加入队列
   if (job.sitemap === true) {
@@ -673,9 +678,14 @@ export async function runCrawl(
       const hits = !match || `${title}\n${text}`.toLowerCase().includes(match);
       if (hits) {
         matched += 1;
-        if (!outputSeen.has(value) && !contentHashes.has(contentHash)) {
+        // 刷新时内容变了 → 也要写新记录（不是只看 URL 是否见过）
+        const previousHash = existingHash.get(value);
+        const changed = previousHash !== undefined && previousHash !== contentHash;
+        if ((!outputSeen.has(value) || changed) && !contentHashes.has(contentHash)) {
           outputSeen.add(value);
           contentHashes.add(contentHash);
+          existingHash.set(value, contentHash);
+          if (changed) changedThisRun += 1;
           // 完整 Markdown 全文落到 pages 目录；JSONL 记录里留 excerpt + 指针
           const markdown = htmlToMarkdown(html);
           const mdName = `${createHash("sha1").update(value).digest("hex").slice(0, 16)}.md`;
@@ -690,6 +700,7 @@ export async function runCrawl(
             markdownFile: relative(ctx.workspace, mdPath).replace(/\\/g, "/"),
             markdownChars: markdown.length,
             contentHash,
+            ...(changed ? { changed: true } : {}),
             fetchedAt: new Date().toISOString(),
           };
           // 自定义字段抽取（schema）：每个字段对页面 HTML 做一条正则
@@ -763,6 +774,7 @@ export async function runCrawl(
     skipped: skippedThisRun,
     failed: failedThisRun,
     notModified: notModifiedThisRun,
+    changed: changedThisRun,
     pending: state.pending.length,
     output: outputRel,
     state: relative(ctx.workspace, stateAbs).replace(/\\/g, "/"),
@@ -860,7 +872,7 @@ export const crawlSiteTool: Tool = {
         { workspace: ctx.workspace, ...(ctx.signal ? { signal: ctx.signal } : {}) },
       );
       const lines = [
-        `本次新抓 ${summary.fetched} 页（命中关键词写入 ${summary.matched} 页）；未变更 ${summary.notModified} 页；跳过 ${summary.skipped} 页，失败 ${summary.failed} 页；队列剩余 ${summary.pending} 页。`,
+        `本次新抓 ${summary.fetched} 页（命中关键词写入 ${summary.matched} 页）；未变更 ${summary.notModified} 页；内容变更 ${summary.changed} 页；跳过 ${summary.skipped} 页，失败 ${summary.failed} 页；队列剩余 ${summary.pending} 页。`,
         `结果文件：${summary.output}（检查点：${summary.state}）`,
       ];
       if (summary.pending > 0) lines.push("还有未抓页面：再调用一次 crawl_site（同参数）会从检查点继续。");
