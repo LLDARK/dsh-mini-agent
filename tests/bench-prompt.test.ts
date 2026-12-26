@@ -126,3 +126,11 @@ test("答案该长就长、该短就短（题目要什么答什么）", () => {
   assert.match(text, /题目要什么就答什么/);
   assert.match(text, /关键答案不缺/);
 });
+
+test("名单/表格题要求按权威名单页逐项列全、字段去主页核实（漏刘建亚的教训）", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /名单 \/ 表格类题/);
+  assert.match(text, /权威源名单页/);
+  assert.match(text, /逐项列全/);
+  assert.match(text, /没有漏行/);
+});
