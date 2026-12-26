@@ -277,9 +277,21 @@ function renderDocument(
   maxChars: number,
   engine: string,
   focus: readonly string[] = [],
+  offset = 0,
 ): string {
-  const excerpt = clipWithFocus(text, focus, maxChars);
-  const clipped = excerpt ? `${excerpt.text}\n${focusNotice(text.length, excerpt)}` : text;
+  let clipped: string;
+  if (offset > 0) {
+    // 分段续读：从 offset 开始切一段，并告诉模型下一段从哪继续
+    const start = Math.min(offset, text.length);
+    const slice = text.slice(start, start + maxChars);
+    const next = start + slice.length;
+    clipped =
+      `${slice}\n[续读] 从第 ${start} 字符开始，本次返回 ${slice.length} 字符，原文共 ${text.length} 字符；` +
+      (next < text.length ? `后文还没读完：用 offset=${next} 继续读取同一 URL。` : "已到末尾。");
+  } else {
+    const excerpt = clipWithFocus(text, focus, maxChars);
+    clipped = excerpt ? `${excerpt.text}\n${focusNotice(text.length, excerpt)}` : text;
+  }
   return [
     `URL: ${url}`,
     `TITLE: ${title || "(无标题)"}`,
@@ -294,7 +306,7 @@ export const fetchPageTool: Tool = {
   schema: {
     name: "fetch_page",
     description:
-      "抓取一个 http/https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。PDF 和被反爬拦截的页面会自动改用文档抽取。找原图、图片链接、读财报公告时都用它。",
+      "抓取一个 https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。PDF 和被反爬拦截的页面会自动改用文档抽取。正文被截断时用 offset 续读后文（会说明下一段从哪个字符开始）；明文 http 页面会被拒绝（平台代理会拦截并中止整题），请改用 https 入口或换来源。",
     parameters: {
       type: "object",
       properties: {
@@ -308,6 +320,10 @@ export const fetchPageTool: Tool = {
           type: "string",
           description: "想优先保留的关键词/实体（可选）：长文会优先返回含这些词的段落。",
         },
+        offset: {
+          type: "number",
+          description: "正文起始字符位置，默认 0；上次返回被截断时用它续读后文（不会重头再读）。",
+        },
       },
       required: ["url"],
       additionalProperties: false,
@@ -319,8 +335,20 @@ export const fetchPageTool: Tool = {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       return { ok: false, content: `只支持 http/https，收到：${url.protocol}` };
     }
+    // 明文 HTTP 会被平台代理拦下并中止整题：直接拒绝，让模型换来源/换 https 入口
+    // （本机回环地址除外：本地测试服务器常用 http）
+    const isLoopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
+    if (url.protocol === "http:" && !isLoopback) {
+      return {
+        ok: false,
+        content:
+          `拒绝抓取明文 HTTP 页面：${rawUrl}。平台代理会拦截明文连接并中止整题；` +
+          "请改用同域名的 https:// 入口，或换一个来源（检索摘要/其他站点）继续查，不要反复重试这个 http 地址。",
+      };
+    }
 
     const maxChars = Number(args.max_chars ?? 3000);
+    const offset = Math.max(0, Math.floor(Number(args.offset ?? 0) || 0));
     const focus = (Array.isArray(args.focus) ? args.focus : [args.focus])
       .filter((item): item is string => typeof item === "string")
       .map((item) => item.trim())
@@ -335,7 +363,7 @@ export const fetchPageTool: Tool = {
       if (doc) {
         return {
           ok: true,
-          content: renderDocument(url.toString(), doc.title, doc.text, maxChars, "tavily-extract", focus),
+          content: renderDocument(url.toString(), doc.title, doc.text, maxChars, "tavily-extract", focus, offset),
           meta: { chars: doc.text.length, engine: "tavily-extract", url: url.toString() },
         };
       }
@@ -360,16 +388,26 @@ export const fetchPageTool: Tool = {
       if (doc && doc.text.length > text.length) {
         return {
           ok: true,
-          content: renderDocument(response.url || url.toString(), doc.title || title, doc.text, maxChars, "tavily-extract", focus),
+          content: renderDocument(response.url || url.toString(), doc.title || title, doc.text, maxChars, "tavily-extract", focus, offset),
           meta: { status: response.status, chars: doc.text.length, engine: "tavily-extract", url: url.toString() },
         };
       }
     }
 
-    const clipped =
-      text.length > maxChars
-        ? `${text.slice(0, maxChars)}\n${truncatedNotice(Math.min(maxChars, text.length), text.length)}`
-        : text;
+    let clipped: string;
+    if (offset > 0) {
+      const start = Math.min(offset, text.length);
+      const slice = text.slice(start, start + maxChars);
+      const next = start + slice.length;
+      clipped =
+        `${slice}\n[续读] 从第 ${start} 字符开始，本次返回 ${slice.length} 字符，原文共 ${text.length} 字符；` +
+        (next < text.length ? `后文还没读完：用 offset=${next} 继续读取同一 URL。` : "已到末尾。");
+    } else {
+      clipped =
+        text.length > maxChars
+          ? `${text.slice(0, maxChars)}\n${truncatedNotice(Math.min(maxChars, text.length), text.length)}`
+          : text;
+    }
     const images = includeImages ? extractImageUrls(html, response.url) : [];
     const imageLines = includeImages
       ? ["IMAGES:", ...(images.length > 0 ? images.map((image, i) => `${i + 1}. ${image}`) : ["(none)"]), ""]
