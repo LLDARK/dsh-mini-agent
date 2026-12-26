@@ -119,3 +119,10 @@ test("答案可以详细但不要附依据（题目要求出处时才写）", ()
   assert.match(text, /不要\*\*写「依据是……」|不要\*\*写「依据是/);
   assert.match(text, /只有题目明确要求给出处、引用或解释时才写/);
 });
+
+test("答案该长就长、该短就短（题目要什么答什么）", () => {
+  const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
+  assert.match(text, /该长就长、该短就短/);
+  assert.match(text, /题目要什么就答什么/);
+  assert.match(text, /关键答案不缺/);
+});
