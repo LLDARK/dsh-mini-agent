@@ -33,7 +33,7 @@ test("两种模式共用同一套工作流程与交付格式（交互模式只�
   for (const text of [bench(), interactive()]) {
     assert.match(text, /## 工作流程/);
     assert.match(text, /## 交付格式/);
-    assert.match(text, /可以详细、可以附来源链接/);
+    assert.match(text, /只给答案，不写解释/);
   }
   assert.match(interactive(), /## 交互模式补充/);
   assert.doesNotMatch(bench(), /## 交互模式补充/);

@@ -65,9 +65,9 @@ test("模型说「没找到」会被打回一次，改为给出候选与最可�
 
   const sent = nudges(session);
   assert.equal(sent.length, 1, "应当打回一次");
-  assert.match(sent[0]!, /候选/, "打回话术要要求列出候选");
-  assert.match(sent[0]!, /证据强度/, "打回话术要要求标注证据强度");
-  assert.match(sent[0]!, /禁止无依据编造/, "打回话术要禁止编造");
+  assert.match(sent[0]!, /只给最可能的答案本身/, "打回话术要要求只给答案");
+  assert.match(sent[0]!, /不要写依据/, "打回话术不要要求写依据");
+  assert.match(sent[0]!, /禁止编造数字/, "打回话术要禁止编造");
   assert.equal(result.reason, "completed");
   assert.match(result.text, /21477/, "第二次答复应当被采纳");
 });

@@ -113,16 +113,16 @@ test("人名回译要求中文原始来源，禁止从拼音猜字", () => {
   assert.match(text, /中文写法未确认/);
 });
 
-test("答案可以详细、可以附来源链接（题目要求出处时必须附）", () => {
+test("交付格式：只给答案，不写解释；出处只在题目要求时附", () => {
   const text = prompt();
-  assert.match(text, /可以详细、可以附来源链接/);
-  assert.match(text, /任务明确要求出处时必须附/);
-  assert.match(text, /不要复述检索过程/);
+  assert.match(text, /只给答案，不写解释/);
+  assert.match(text, /任务明确要求出处时，才在最后附来源链接/);
+  assert.match(text, /不要写「依据」「推理过程」/);
 });
 
-test("答案格式：先给结论 + 完整性要求", () => {
+test("交付格式：第一行就是答案本身 + 完整性要求", () => {
   const text = prompt();
-  assert.match(text, /先给结论/);
+  assert.match(text, /第一行就是答案本身/);
   assert.match(text, /每一项、每一行每一格都要有内容/);
   assert.match(text, /不要因为某一项不确定就把整份结论写成「无法确认」/);
 });
@@ -141,8 +141,9 @@ test("提示词：换路总纲、工具用法、工作流程编号 1–20 不重
 
 test("不确定时也要给最可能结论（不再只说未能确认）", () => {
   const text = prompt();
-  assert.match(text, /先给出最可能的结论/);
+  assert.match(text, /直接给出最可能的结论/);
   assert.match(text, /不要只回「未能确认」/);
+  assert.match(text, /不要在答案里解释推断过程/);
 });
 
 test("提示词有爬取任务小节：crawl_site/crawl_status 流程", () => {
