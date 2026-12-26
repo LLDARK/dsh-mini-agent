@@ -14,8 +14,12 @@ import { LoopGuard } from "../session/tool-history";
 import { Session } from "../session";
 import { envInt } from "../env";
 
-/** 闸门打回一轮至少要剩的时间：一次模型响应约 25–45s。剩余不够就不打回（不提前收尾）。 */
-const NUDGE_MIN_REMAINING_MS = 30_000;
+/**
+ * 闸门打回不再设 30s 时间门槛：曾设过，结果把 79–90s 才给答案的题（E1/E13/E17）全拦掉了。
+ * 现在只要还没到 outOfTime（100.5s）就允许打回；在途请求由 deadline guard 在 100.5s
+ * 截断并转 finalTurn（还剩 46.5s）兜底，所以不会因此超时。
+ */
+const NUDGE_MIN_REMAINING_MS = 0;
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
 import { classifySource } from "../tools/web-search";
@@ -833,7 +837,7 @@ export class AgentLoop {
     return Date.now() >= this.deadlineAt - this.finalReserveMs;
   }
 
-  /** 剩余时间够不够再打回一轮（模型响应 25–45s）。不够时闸门跳过、接受当前答案；outOfTime 线不变。 */
+  /** 只要还没到 outOfTime（deadlineAt − finalReserveMs）就允许打回；门槛已撤销（0）。 */
   private enoughTimeForNudge(): boolean {
     if (this.deadlineAt === undefined) return true;
     return this.deadlineAt - this.finalReserveMs - Date.now() >= NUDGE_MIN_REMAINING_MS;

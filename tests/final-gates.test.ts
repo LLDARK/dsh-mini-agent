@@ -108,11 +108,11 @@ test("多线索题会被打回，要求先逐条列条件核验", async () => {
   assert.ok(nudges.length >= 1, "应打回并要求逐条列条件");
 });
 
-test("时间保护：剩余不足一轮时闸门跳过（不提前收尾、也不打回）", async () => {
+test("闸门时间门槛已撤销：只剩约24s时仍会打回（deadline guard 兜底）", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "nudge-time-"));
   const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
   const loop = new AgentLoop({
-    provider: new ScriptedProvider([say("仅凭推测是 X")]),
+    provider: new ScriptedProvider([say("仅凭推测是 X"), say("X")]),
     registry: new ToolRegistry(),
     session,
     workspace,
@@ -123,9 +123,9 @@ test("时间保护：剩余不足一轮时闸门跳过（不提前收尾、也�
   });
   const result = await loop.run("某事实的答案是什么？");
   assert.equal(result.reason, "completed");
-  assert.equal(result.text, "仅凭推测是 X");
+  assert.equal(result.text, "X");
   const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("系统收尾核验"));
-  assert.equal(nudges.length, 0, "剩余时间不足 30s 时不应再打回");
+  assert.ok(nudges.length >= 1, "已撤销 30s 门槛，闸门仍应打回");
 });
 
 test("全量题：没用 enumerate_list / crawl_site 会被打回", async () => {
