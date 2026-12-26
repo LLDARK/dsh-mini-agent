@@ -53,7 +53,7 @@ export interface AgentLoopOptions {
   /** 是否启用「检索饱和」提示。跑分模式关掉：那句提示是给找链接的场景写的， */
   /** 对「必须给出一个事实答案」的题，等于劝模型放弃。 */
   saturationNudge?: boolean;
-  /** 模型交出「没找到 / 无法确定」这类放弃性答复时，不采纳，要求它改交最可能的答案。 */
+  /** 模型交出「没找到 / 无法确定」这类放弃性答复时，不采纳，要求它改交最可能的结论。 */
   rejectGiveUp?: boolean;
   /**
    * 跑分专用：事实型答案却一次工具都没调用时，打回一次要求先核验。
@@ -294,7 +294,7 @@ export class AgentLoop {
         if (turn >= this.maxTurns) {
           const forced = await this.finalTurn(
             goal,
-            "（系统提示）这是最后一轮，不要再调用任何工具。请立即根据上面已经拿到的全部信息直接给出最终答案；信息不全也要给出最可能的答案，不要只回「无法确定」。",
+            "（系统提示）这是最后一轮，不要再调用任何工具。请立即根据上面已经拿到的全部信息直接给出最终结论；信息不全也要给出最可能的结论，不要只回「无法确定」。",
             signal,
           );
           if (forced) lastText = forced;
@@ -345,31 +345,31 @@ export class AgentLoop {
             this.session.append({
               type: "user.message",
               text:
-                "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终答案。请直接给出修正后的最终答案：你本次没有调用任何检索工具，不能直接凭记忆给出事实答案。" +
+                "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终结论。请直接给出修正后的最终结论：你本次没有调用任何检索工具，不能直接凭记忆下事实结论。" +
                 "请至少调用 1 次 web_search 或 fetch_page 核验关键实体/数字后再收尾，不得直接重复原答案。",
             });
             this.log("[loop] 零工具事实答案，已要求先检索核验");
             continue;
           }
           // 跑分模式：不接受「没找到 / 无法确定」这种放弃性答复——那等于主动弃题。
-          // 退回一轮，要求它把已经查到的证据里最可能的答案写出来。
+          // 退回一轮，要求它把已经查到的证据里最可能的结论写出来。
           if (this.rejectGiveUp && gaveUps < 1 && isGiveUpAnswer(reply.text)) {
             gaveUps += 1;
             this.session.append({
               type: "user.message",
               text:
-                "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终答案。请直接给出修正后的最终答案：这个答复等于放弃，判分直接给 0。请改成三部分作答：" +
+                "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终结论。请直接给出修正后的最终结论：这个答复等于放弃，这等于放弃交付。请改成三部分作答：" +
                 "1) 先列出你已经确认的关键词、实体、数字候选（哪怕不完整）；" +
-                "2) 对题目要的核心值给出最可能的答案；" +
+                "2) 对任务要的核心值给出最可能的结论；" +
                 "3) 用一句话标注依据与证据强度（例如「据某官网公告」「仅见于二手转述」）。" +
                 "禁止无依据编造数字；如果只是推测，写明推测所依据的线索。",
             });
-            this.log("[loop] 检测到放弃性答复，要求改交最可能的答案");
+            this.log("[loop] 检测到放弃性答复，要求改交最可能的结论");
             turn -= 1; // 这一轮不算数
             continue;
           }
           // 收尾前的证据检查：一次页面都没打开却给出确定结论，打回一次，
-          // 要求打开 1 个候选核验，或在答案里标注「仅二手摘要」。最多一次。
+          // 要求打开 1 个候选核验，或在结论里标注「仅二手摘要」。最多一次。
           if (
             !unverifiedNudgeSent &&
             fetchAttempts === 0 &&
@@ -381,14 +381,14 @@ export class AgentLoop {
             this.session.append({
               type: "user.message",
               text:
-                "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终答案。请直接给出修正后的最终答案：你这次一次页面都没打开。要么打开 1 个候选页核验后重答：\n" +
+                "（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终结论。请直接给出修正后的最终结论：你这次一次页面都没打开。要么打开 1 个候选页核验后重答：\n" +
                 `${pickBestCandidate(candidates)}\n` +
-                "要么在答案里明确写「仅二手摘要，未核实」。",
+                "要么在结论里明确写「仅二手摘要，未核实」。",
             });
             this.log("[loop] 收尾未抓取任何页面，已要求核验或标注二手");
             continue;
           }
-          // 专名核验：答案里写了具体学校/机构/地名，但本次检索与抓取的内容里从没出现过，
+          // 专名核验：结论里写了具体学校/机构/地名，但本次检索与抓取的内容里从没出现过，
           // 多半是参数记忆补出来的。打回一次，要求核验或改成「未核实」。
           if (!entityNudgeSent && reply.text.trim().length >= 8) {
             const evidence = this.session.all
@@ -402,7 +402,7 @@ export class AgentLoop {
                 this.session.append({
                   type: "user.message",
                   text:
-                    `（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终答案。请直接给出修正后的最终答案：答案里的「${unsupported[0]}」在本次检索/抓取的内容里从未出现过。` +
+                    `（系统收尾核验，不是用户发言）不要向用户道歉，也不要提及「上一条 / 你说得对」——用户只看得到最终结论。请直接给出修正后的最终结论：结论里的「${unsupported[0]}」在本次检索/抓取的内容里从未出现过。` +
                     "要么重抓来源核验，要么把它删掉或改成「未核实」。",
                 });
                 this.log(`[loop] 答案含未见于证据的专名：${unsupported[0]}，已打回`);
@@ -419,9 +419,9 @@ export class AgentLoop {
               this.session.append({
                 type: "user.message",
                 text:
-                  "（系统收尾核验，不是用户发言）答案里的数据日期是 " +
-                  `${stale.dataDate}，比题目要求的 ${stale.target} 早了 ${stale.days} 天。` +
-                  "请换用更接近该日期的来源重新确认；确实拿不到更新数据时，必须在答案里写明数据截止日，不能把旧数据当成当前值。",
+                  "（系统收尾核验，不是用户发言）结论里的数据日期是 " +
+                  `${stale.dataDate}，比任务要求的 ${stale.target} 早了 ${stale.days} 天。` +
+                  "请换用更接近该日期的来源重新确认；确实拿不到更新数据时，必须在结论里写明数据截止日，不能把旧数据当成当前值。",
               });
               this.log(`[loop] 答案数据日期落后 ${stale.days} 天，已要求换更新来源`);
               continue;
@@ -483,7 +483,7 @@ export class AgentLoop {
           if (targetDate && (call.name === "fetch_page" || call.name === "web_search") && !content.includes("[时效提示]")) {
             content +=
               `\n[时效提示] 本题要求 ${targetDate.iso} 的数据；本次结果是当前页面/搜索结果，` +
-              "可能不是该日期的值。请优先找该日期前后的快照或当时报道；拿不到时在答案里写明数据日期。";
+              "可能不是该日期的值。请优先找该日期前后的快照或当时报道；拿不到时在结论里写明数据日期。";
           }
           counts.set(call.name, used + 1);
           toolCalls += 1;
@@ -598,7 +598,7 @@ export class AgentLoop {
       // 能答多少答多少。跑分时这一条直接决定「交卷」还是「空白」。
       const forced = await this.finalTurn(
         goal,
-        "（系统提示）刚才的调用出错了，不要再用任何工具。立即根据上面已经拿到的全部结果给出最终答案；信息不完整也要给出最可能的结论，不要只说无法确定。",
+        "（系统提示）刚才的调用出错了，不要再用任何工具。立即根据上面已经拿到的全部结果给出最终结论；信息不完整也要给出最可能的结论，不要只说无法确定。",
         signal,
       );
       if (forced) lastText = forced;
@@ -631,8 +631,8 @@ export class AgentLoop {
       this.deadlineAt === undefined ? "" : `（剩余约 ${Math.max(0, Math.round((this.deadlineAt - Date.now()) / 1000))} 秒）`;
     return [
       `时间到${left}，不要再调用任何工具。`,
-      "立刻根据上面已经拿到的全部信息直接给出最终答案：第一行就是结论本身，后面最多两句补充；",
-      "信息不全也要给出最可能的答案，不要只用「无法确定」结束。",
+      "立刻根据上面已经拿到的全部信息直接给出最终结论：第一行就是结论本身，后面最多两句补充；",
+      "信息不全也要给出最可能的结论，不要只用「无法确定」结束。",
     ].join("");
   }
 
@@ -820,7 +820,7 @@ export class AgentLoop {
     });
 
     // 同一个站点连续失败就不要再来回换路径了：在失败结果里直接给出指令。
-    // 只加在失败结果上，成功一次即清零；hint 是给模型看的，不该进最终答案。
+    // 只加在失败结果上，成功一次即清零；hint 是给模型看的，不该进最终结论。
     const host = hostOfCall(call);
     if (host) {
       if (result.ok) {
@@ -1264,7 +1264,7 @@ export function pickBestCandidate(pool: readonly ScoredCandidate[]): string {
 
 /** 实体位置的前缀词：这些词后面跟的通常是具体专名。 */
 const ENTITY_PREFIX = /(?:在|毕业于|就读于|来自|位于|就职于|任职于)/;
-/** 答案里出现 URL 时，拉丁词会被拆出一堆无意义片段，这些要跳过。 */
+/** 结论里出现 URL 时，拉丁词会被拆出一堆无意义片段，这些要跳过。 */
 const LATIN_NOISE = new Set(["http", "https", "www", "html", "com", "org", "cn", "net"]);
 /**
  * 学位、来源、元信息类通用词：不是专名，不能拿去证据里核验。
@@ -1276,7 +1276,7 @@ const ENTITY_STOPWORDS = new Set([
   "仅二手", "未见一手", "确认", "据", "报道", "新闻", "视频", "博主", "资料",
   "百科", "信息", "简介", "毕业证", "学位证", "英文", "中文",
   "截至", "截止", "目前", "当时", "其中", "以及", "根据", "同时", "此外", "另外", "以上", "以下",
-  // 学历/身份类通用描述：它们是"状态"不是"专名"，出现在答案里不等于编造
+  // 学历/身份类通用描述：它们是"状态"不是"专名"，出现在结论里不等于编造
   "在读", "在读本科生", "读本科生", "本科生", "大专生", "高中生", "初中生", "大学生", "学生",
   "大一", "大二", "大三", "大四", "大一学生", "大二学生", "大三学生", "大四学生",
   "本科在读", "研究生在读", "读大学", "读研", "高材生", "留美", "海归",
@@ -1300,7 +1300,7 @@ function splitEntityPieces(inner: string): string[] {
 }
 
 /**
- * 从最终答案里抽「像专名」的词。
+ * 从最终结论里抽「像专名」的词。
  *
  * 刻意只认三种位置，宁可漏也不误伤：
  *   1) 实体位置（在/毕业于/来自/位于…之后的 2–6 字中文）
@@ -1331,7 +1331,7 @@ export function extractAnswerEntities(answer: string): string[] {
   return [...found];
 }
 
-/** 答案里出现过、但本次 run 的工具结果里一次都没出现的专名。 */
+/** 结论里出现过、但本次 run 的工具结果里一次都没出现的专名。 */
 export function findUnsupportedEntities(answer: string, evidence: string): string[] {
   return extractAnswerEntities(answer).filter((token) => !evidence.includes(token));
 }
@@ -1388,7 +1388,7 @@ export function staleDataDate(
   const data = parseDataDate(answer);
   if (!data) return undefined;
   const days = Math.round((target.time - data.time) / 86_400_000);
-  // days > 0：数据比题目要求旧；days < 0：用的是比题目要求更新的实时值
+  // days > 0：数据比任务要求旧；days < 0：用的是比任务要求更新的实时值
   if (days > toleranceDays || days < -3) return { target: target.iso, dataDate: data.iso, days };
   return undefined;
 }

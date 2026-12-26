@@ -21,7 +21,7 @@ function prompt(): string {
 
 test("人物属性题：一手/二手定义写清楚", () => {
   const text = prompt();
-  assert.match(text, /## 人物属性题/, "应有独立小节");
+  assert.match(text, /## 人物属性类任务/, "应有独立小节");
   assert.match(text, /本人主页 \/ 本人实名社交账号 \/ 本人出镜的访谈 \/ 学校官方页 = 一手/);
   assert.match(text, /百科、知道、问答、聚合页、转载 = 二手/);
   assert.match(text, /冲突时一手优先/);
@@ -43,7 +43,7 @@ test("人物属性题：关键词保留与反确认偏误", () => {
 test("自检清单已合并进答案格式（不再有独立自检节，避免重复）", () => {
   const text = prompt();
   assert.doesNotMatch(text, /交卷前自检/);
-  assert.match(text, /每个小问、每一行每一格都要有内容/);
+  assert.match(text, /每一项、每一行每一格都要有内容/);
 });
 
 test("提示词随预算参数变化（防止模板失效）", () => {
@@ -101,7 +101,7 @@ test("表格 / 名单 / 多行数据：推理中逐行比对、名单按权威�
 
 test("图表题要求逐点读数、不许目测趋势", () => {
   const text = prompt();
-  assert.match(text, /图表 \/ 曲线类问题/);
+  assert.match(text, /图表 \/ 曲线类任务/);
   assert.match(text, /逐点读数值/);
   assert.match(text, /不要凭整体趋势/);
 });
@@ -116,22 +116,22 @@ test("人名回译要求中文原始来源，禁止从拼音猜字", () => {
 test("答案可以详细、可以附来源链接（题目要求出处时必须附）", () => {
   const text = prompt();
   assert.match(text, /可以详细、可以附来源链接/);
-  assert.match(text, /题目明确要求出处时必须附/);
+  assert.match(text, /任务明确要求出处时必须附/);
   assert.match(text, /不要复述检索过程/);
 });
 
 test("答案格式：先给结论 + 完整性要求", () => {
   const text = prompt();
   assert.match(text, /先给结论/);
-  assert.match(text, /每个小问、每一行每一格都要有内容/);
-  assert.match(text, /不要因为某一项不确定就整题写「无法确认」/);
+  assert.match(text, /每一项、每一行每一格都要有内容/);
+  assert.match(text, /不要因为某一项不确定就把整份结论写成「无法确认」/);
 });
 
 test("提示词：换路总纲、工具用法、编号 1–20 不重复", () => {
   const text = prompt();
   assert.match(text, /查不到时怎么换路/);
   assert.match(text, /工具怎么选/);
-  const section = text.slice(text.indexOf("## 答题流程"), text.indexOf("## 人物属性题"));
+  const section = text.slice(text.indexOf("## 工作流程"), text.indexOf("## 人物属性类任务"));
   const numbers = [...section.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
   assert.deepEqual(numbers, Array.from({ length: 20 }, (_, i) => i + 1), "编号应从 1 到 20 连续不重复");
 });

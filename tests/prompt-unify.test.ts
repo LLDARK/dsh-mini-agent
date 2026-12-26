@@ -7,7 +7,7 @@ import test from "node:test";
 import { buildBenchPrompt } from "../src/core/bench/prompt";
 import { buildSystemPrompt } from "../src/core/system-prompt";
 
-const SHARED = ["证据分级", "本人主页", "先给来源定性", "带引号的原话", "溯源类问题", "数字口径"];
+const SHARED = ["证据分级", "本人主页", "先给来源定性", "带引号的原话", "溯源类任务", "数字口径"];
 
 function interactive(): string {
   return buildSystemPrompt({ workspace: "C:/w", tools: [], maxTurns: 20, model: "m" });
