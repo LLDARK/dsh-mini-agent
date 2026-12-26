@@ -62,7 +62,25 @@ npm run crawl -- job.json --every 60   # 每 60 秒一轮（refresh + 续爬）�
 工具分两层：默认只暴露核心工具（`web_search`、`fetch_page`、`crawl_site`、`crawl_status`、`read_file`、`write_file`）；
 其余（`extract_links`、`enumerate_list`、`view_image`、`ocr`、`youtube`、`render_page`）调用 `load_tools` 列出后按需启用。
 `load_tools` 不传参数 → 列出全部工具与用途；传 `names` → 启用，下一轮起可用。
-每个请求的 `tools` 与系统提示词的工具清单都只含已启用的工具。
+每个请求的 `tools` 与系统提示词的工具清单都只含已启用的工具。无头 `dsh` 模式例外：`progressiveTools:false`，11 个工具直接全量暴露，不走 `load_tools`。
+
+## 回答质量闸门（收尾前的自动校验）
+
+模型给出最终回答后，`agent-loop` 会按题面做一次质量检查；不合格就**打回一轮重答**（同一类检查每题最多一次）。只有命中才会多花一轮，正常作答不受影响。
+
+- 零工具事实答案 / 「没找到、无法确定」→ 打回，要求先检索并给出最可能结论
+- 一次页面都没打开 / 答案专名不在本次证据里 / 数据日期比题目旧 → 打回，要求核实
+- 表格：NA 或空单元格占比 >15% → 要求补全；表头与题目要求的列名不一致、年份区间行数不足 → 要求重新出表
+- 图片题：没用 `view_image` / `ocr` 看过 → 要求读图 → 写出图里的实体词 → `web_search` 核实
+- 多线索、多条件题（编号条件清单、「满足以下条件」等）→ 要求逐条列条件并标 ✓/✗/? 核验
+- 答案自带「推测 / 未核实 / 如果…那么…」→ 要求再查一次；枚举题清单少于 3 条 → 要求先列候选全集
+- 「全量 / 表格」题没用过 `enumerate_list` / `crawl_site` → 要求用整列表 / 整站抓取
+- 非表格题答案 ≥260 字 → 要求只给答案、删掉推理过程
+
+无头模式（`dsh`）的时间预算由 `DSH_BENCH_TASK_TIMEOUT_MS`（毫秒）控制，默认 `180000`：
+按 `deadlineAt − finalReserveMs` 判定 `outOfTime`（之后不再给工具，直接最终作答），`timeout − 4s` 硬中止。
+在途的模型请求到 `outOfTime` 阈值会被 deadline guard 中断，随后用剩余时间做最后一次作答。
+
 ## 已实现的能力
 
 | 能力 | 对应模块 |
@@ -100,6 +118,8 @@ npm run crawl -- job.json --every 60   # 每 60 秒一轮（refresh + 续爬）�
 - 模型调用时传 `backend` 参数覆盖
 
 融合实现要点：`Promise.allSettled` 并发、每个后端单独超时（避免被最慢的拖住）、按 URL 归一化去重、逐个后端记录成功/失败，单个后端失败不影响整体。
+
+额度紧张时可用 SEARCH_FUSION_EXCLUDE=tavily（逗号分隔）把某个后端排除在 fusion 之外，例如只用 bing + so + serper。
 
 ### 双 key 设计（对话与联网分开）
 
