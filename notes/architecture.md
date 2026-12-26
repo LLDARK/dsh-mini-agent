@@ -13,7 +13,7 @@ Geass 是 **DeepSeek Harness（`dsh`）核心运行机制的最小实现**（`pa
 
 - **交互式命令行 agent**：`Geass` / `Geass "目标"` / `npm run demo`，进入终端聊天或跑单次任务，
   能联网搜索、抓网页、读写工作区文件。
-- **平台跑分无头入口**：`src/bench.ts` → `dsh.exe`，遵循 Harness Bench 的固定 Argv 契约
+- **无头运行入口**：`src/bench.ts` → `dsh.exe`，遵循 Harness Bench 的固定 Argv 契约
   （`--baseurl --key prompt "<提示词>"`），在 stdout 输出 `<hb_result>` 结果块（answer / outputs / trace），
   并配套轨迹 jsonl、产物收集、预检与自测。
 
@@ -138,7 +138,7 @@ run(goal) 开始
             ├─ closePendingCalls()  // 不变式：本轮每条 tool_call 必须有对应 result，缺的补占位
             ├─ signal.aborted → cancelled 收尾
             └─ saturationNudge 启用且连续 2 轮检索无新链接
-                 → 插一条 user 提示「已挖到底，立刻用已有结果回答」（跑分模式关闭）
+                 → 插一条 user 提示「已挖到底，立刻用已有结果回答」（无头模式关闭）
        │
        └─ 回到 [0] 进入下一轮
 ```
@@ -158,7 +158,7 @@ run(goal) 开始
 
 ### 4.3 数据流的三条不变式
 
-1. **事件是事实，消息是视图**：`Session` 只追加；`projectEvents()` 负责投影；压缩、分叉、UI、跑分轨迹
+1. **事件是事实，消息是视图**：`Session` 只追加；`projectEvents()` 负责投影；压缩、分叉、UI、轨迹回放
    都读同一份事件。因此 `prepare()` 每轮都从事件重新算上下文，而不是维护一份可变的对话数组。
 2. **配对不可破**：`assistant.tool_calls` 与 `tool.tool_call_id` 必须成对。任何异常/取消/超预算路径
    都必须补一条 result（`repair.ts` + `closePendingCalls()` 兜底），否则严格提供商直接 400。
