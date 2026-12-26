@@ -7,7 +7,7 @@ import test from "node:test";
 import { buildBenchPrompt } from "../src/core/bench/prompt";
 import { buildSystemPrompt } from "../src/core/system-prompt";
 
-const SHARED = ["证据分级", "一手：本人主页", "禁止确认偏误", "带引号的原话", "溯源类问题", "数字口径"];
+const SHARED = ["证据分级", "本人主页", "先给来源定性", "带引号的原话", "溯源类问题", "数字口径"];
 
 function interactive(): string {
   return buildSystemPrompt({ workspace: "C:/w", tools: [], maxTurns: 20, model: "m" });
@@ -30,6 +30,6 @@ test("默认轮数为 20", () => {
 });
 
 test("跑分模式仍保留答案格式约束，交互模式不加", () => {
-  assert.match(bench(), /可以详细，可以附来源/);
-  assert.doesNotMatch(interactive(), /可以详细，可以附来源/);
+  assert.match(bench(), /可以详细、可以附来源链接/);
+  assert.doesNotMatch(interactive(), /可以详细、可以附来源链接/);
 });
