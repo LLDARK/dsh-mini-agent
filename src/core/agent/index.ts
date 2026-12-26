@@ -10,7 +10,7 @@
 import { join } from "node:path";
 import { AgentLoop, type RunResult } from "../agent-loop";
 import { buildBenchPrompt } from "../bench/prompt";
-import { CRAWLER_PROFILE, createCrawlerRegistry } from "../crawler-profile";
+import { CORE_TOOLS, CRAWLER_PROFILE, createCrawlerRegistry } from "../crawler-profile";
 import { DeepSeekProvider } from "../llm/client";
 import { ScriptedProvider, type ScriptStep } from "../llm/scripted";
 import { Session } from "../session";
@@ -70,6 +70,8 @@ export function createAgent(options: CreateAgentOptions = {}): Agent {
     toolFreeGuard: CRAWLER_PROFILE.toolFreeGuard,
     rejectGiveUp: CRAWLER_PROFILE.rejectGiveUp,
     deliverables: CRAWLER_PROFILE.deliverables,
+    progressiveTools: CRAWLER_PROFILE.progressiveTools,
+    coreTools: [...CORE_TOOLS],
     log: options.log,
     // 与跑分共用同一份提示词：取证规则、答案口径、预算说明都一致
     systemPrompt: (context) =>

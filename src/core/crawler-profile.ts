@@ -32,7 +32,12 @@ export const CRAWLER_PROFILE = {
   rejectGiveUp: true,
   /** 标准口径不做交付物校验（文件/链接/图片）。 */
   deliverables: false,
+  /** 渐进式披露：先只暴露核心工具，其余通过 load_tools 按需启用。 */
+  progressiveTools: true,
 } as const;
+
+/** 渐进式披露的第一层：一开始就暴露的核心工具。 */
+export const CORE_TOOLS = ["web_search", "fetch_page", "read_file", "write_file"] as const;
 
 /**
  * 爬虫口径的默认工具面：搜索、抓正文、抽链接、读写文件。

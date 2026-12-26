@@ -71,6 +71,12 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     "",
     "## 可用工具",
     toolLines,
+    ...(options.tools.some((tool) => tool.name === "load_tools")
+      ? [
+          "",
+          "**更多工具按需启用（渐进式披露）**：上表只是默认核心工具。需要更多能力时调用 `load_tools`——不传参数列出全部可用工具及用途，传 `names` 启用；启用后从下一轮起可以直接调用。",
+        ]
+      : []),
     "",
     "搜索后端由环境配置决定（`fusion` 会自动选用可用后端）；不要传 `backend=deepseek`——跑分环境没有该后端的 key，必定失败并浪费一次调用。",
     "",

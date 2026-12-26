@@ -60,6 +60,13 @@ export interface AgentLoopOptions {
    * 交互模式下用户可能只是闲聊，不适用。
    */
   toolFreeGuard?: boolean;
+  /**
+   * 渐进式披露：初始只暴露 coreTools 里的工具，其余工具由模型通过 load_tools 按需启用。
+   * 不传/为 false 时保持旧行为（全部工具一次性暴露）。
+   */
+  progressiveTools?: boolean;
+  /** 渐进式披露开启时，一开始就暴露的工具名。 */
+  coreTools?: string[];
   /** 把 provider 返回的 reasoning 落进 session，仅作审计证据（不投影、不进请求）。 */
   persistReasoning?: boolean;
   log?: (line: string) => void;
@@ -94,6 +101,21 @@ const SEARCH_TOOLS = new Set(["web_search", "image_search", "web_fetch", "fetch_
  * 单工具硬上限。图片搜索尤其要早停：搜不到就是搜不到，反复换词只是把几十秒拖成几分钟。
  * 网页搜索允许查得多一些，因为多源核对确实需要次数。
  */
+/** 渐进式披露用的元工具名：不在注册表里，由主循环直接处理。 */
+const LOAD_TOOLS_NAME = "load_tools";
+/** load_tools 的 schema：模型看到它就知道还有别的工具可以按需启用。 */
+const LOAD_TOOLS_SCHEMA: ToolSchema = {
+  name: LOAD_TOOLS_NAME,
+  description:
+    "按需查看并启用更多工具（渐进式披露）：不传参数时列出所有可启用的工具名与用途；传 names 启用这些工具，启用后之后每轮都能直接调用它们。",
+  parameters: {
+    type: "object",
+    properties: {
+      names: { type: "array", items: { type: "string" }, description: "要启用的工具名，可一次给多个" },
+    },
+    additionalProperties: false,
+  },
+};
 const TOOL_BUDGET_CAP: Record<string, number> = { image_search: 8 };
 
 /**
@@ -130,6 +152,10 @@ export class AgentLoop {
   private readonly saturationNudge: boolean;
   private readonly rejectGiveUp: boolean;
   private readonly toolFreeGuard: boolean;
+  private readonly progressiveTools: boolean;
+  private readonly coreTools: string[];
+  /** 本轮已启用的工具名（progressiveTools 开启时使用）；非渐进模式为 null。 */
+  private exposedTools: Set<string> | null = null;
   private readonly persistReasoning: boolean;
   /** 单个站点连续失败次数：用于在失败结果里提示「别再换路径重试」。 */
   private readonly hostFailures = new Map<string, number>();
@@ -153,6 +179,8 @@ export class AgentLoop {
     this.saturationNudge = options.saturationNudge !== false;
     this.rejectGiveUp = options.rejectGiveUp === true;
     this.toolFreeGuard = options.toolFreeGuard === true;
+    this.progressiveTools = options.progressiveTools === true;
+    this.coreTools = options.coreTools ?? [];
     this.persistReasoning = options.persistReasoning === true;
     this.buildPrompt =
       options.systemPrompt ??
@@ -189,6 +217,7 @@ export class AgentLoop {
     this.guard.reset();
     this.hostFailures.clear();
     this.searchesUsed = 0;
+    this.exposedTools = this.progressiveTools ? new Set(this.coreTools) : null;
 
     let turns = 0;
     let toolCalls = 0;
@@ -281,7 +310,7 @@ export class AgentLoop {
         const reply = await this.provider.chat(
           {
             messages: prepared.messages,
-            tools: this.registry.schemas(),
+            tools: this.visibleSchemas(),
           },
           signal,
         );
@@ -636,7 +665,7 @@ export class AgentLoop {
 
   /** 投影 + 预算检查；真的丢了消息才写一条 context.compacted，避免事件流被噪声塞满。 */
   private prepare(anchorText: string): ReturnType<typeof prepareContext> {
-    const tools = this.registry.schemas();
+    const tools = this.visibleSchemas();
     const systemPrompt = this.buildPrompt({
       workspace: this.workspace,
       tools,
@@ -679,6 +708,78 @@ export class AgentLoop {
     }
   }
 
+  /** 当前对模型可见的工具 schema（渐进式披露：已启用的工具 + load_tools 元工具）。 */
+  private visibleSchemas(): ToolSchema[] {
+    if (!this.progressiveTools || !this.exposedTools) return this.registry.schemas();
+    const exposed = this.exposedTools;
+    const schemas = this.registry.schemas().filter((schema) => exposed.has(schema.name));
+    return [...schemas, LOAD_TOOLS_SCHEMA];
+  }
+
+  /** 渐进式披露：load_tools 只改变可见工具集合，不执行外部动作。 */
+  private handleLoadTools(call: ToolCall): { content: string; ok: boolean } {
+    const startedAt = Date.now();
+    let names: string[] = [];
+    try {
+      const parsed = JSON.parse(call.arguments || "{}") as { names?: unknown };
+      if (Array.isArray(parsed.names)) names = parsed.names.filter((n): n is string => typeof n === "string");
+    } catch {
+      // 参数不合法按「列出」处理
+    }
+    const all = this.registry.schemas();
+    const exposed = this.exposedTools ?? new Set<string>();
+
+    if (names.length === 0) {
+      const lines = all.map(
+        (schema) => `- ${schema.name}${exposed.has(schema.name) ? "（已启用）" : ""}：${schema.description}`,
+      );
+      const content = `可启用的工具（调用 load_tools 并传 names 启用）：\n${lines.join("\n")}`;
+      this.session.append({
+        type: "tool.result",
+        callId: call.id,
+        name: call.name,
+        ok: true,
+        content,
+        origin: "tool",
+        durationMs: Date.now() - startedAt,
+      });
+      this.log(`[tool] load_tools 列出 ${all.length} 个工具`);
+      return { content, ok: true };
+    }
+
+    const known = new Set(all.map((schema) => schema.name));
+    const enabled: string[] = [];
+    const unknown: string[] = [];
+    for (const name of names) {
+      if (!known.has(name)) {
+        unknown.push(name);
+        continue;
+      }
+      exposed.add(name);
+      enabled.push(name);
+    }
+    const details = all
+      .filter((schema) => enabled.includes(schema.name))
+      .map((schema) => `- ${schema.name}：${schema.description}`)
+      .join("\n");
+    const content =
+      `已启用：${enabled.join("、") || "（无）"}` +
+      (unknown.length > 0 ? `；未找到：${unknown.join("、")}` : "") +
+      (details ? `\n${details}` : "") +
+      "\n这些工具从下一轮起可以直接调用。";
+    this.session.append({
+      type: "tool.result",
+      callId: call.id,
+      name: call.name,
+      ok: enabled.length > 0,
+      content,
+      origin: "tool",
+      durationMs: Date.now() - startedAt,
+    });
+    this.log(`[tool] load_tools 启用 ${enabled.join(",") || "(无)"}`);
+    return { content, ok: enabled.length > 0 };
+  }
+
   private async executeTool(
     call: ToolCall,
     files: WrittenFile[],
@@ -709,6 +810,9 @@ export class AgentLoop {
     }
 
     this.log(`[tool] → ${call.name} ${summarizeArgs(call.name, call.arguments)}`);
+    if (this.progressiveTools && call.name === LOAD_TOOLS_NAME) {
+      return this.handleLoadTools(call);
+    }
     const result = await this.registry.execute(call.name, call.arguments, {
       workspace: this.workspace,
       sessionId: this.session.id,

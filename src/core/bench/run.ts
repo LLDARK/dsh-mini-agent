@@ -17,7 +17,7 @@ import { AgentLoop } from "../agent-loop";
 import { DeepSeekProvider } from "../llm/client";
 import { Session } from "../session";
 import { ToolRegistry } from "../tools/registry";
-import { createCrawlerRegistry } from "../crawler-profile";
+import { CORE_TOOLS, createCrawlerRegistry } from "../crawler-profile";
 import { fetchPageTool } from "../tools/fetch-page";
 import { extractLinksTool } from "../tools/extract-links";
 import { readFileTool, writeFileTool } from "../tools/fs-tools";
@@ -144,7 +144,10 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     toolFreeGuard: true,
     // 思考过程落进 session 作为审计证据（不投影、不进请求）
     persistReasoning: true,
-    maxInputTokens: 80_000,
+    // 渐进式披露：初始只暴露核心工具，其余通过 load_tools 按需启用
+    progressiveTools: true,
+    coreTools: [...CORE_TOOLS],
+    maxInputTokens: 100_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {
       const prompt = buildBenchPrompt({
