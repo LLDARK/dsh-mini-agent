@@ -1,0 +1,44 @@
+/**
+ * 终稿闸门：表格 NA 太多 / 自己写着「未核实、推测」的裸猜 → 打回一次。
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { AgentLoop } from "../src/core/agent-loop";
+import { ScriptedProvider, say } from "../src/core/llm/scripted";
+import { Session } from "../src/core/session";
+import { ToolRegistry } from "../src/core/tools/registry";
+
+function makeLoop(workspace: string, steps: ConstructorParameters<typeof ScriptedProvider>[0]): AgentLoop {
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  return new AgentLoop({
+    provider: new ScriptedProvider(steps),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+    deliverables: false,
+  });
+}
+
+test("表格题：NA 占比过高会打回一次，要求补表", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "table-gate-"));
+  const bad = "| 学校 | 院士 |\n|---|---|\n| A | NA |\n| NA | B |\n| C | NA |";
+  const good = "| 学校 | 院士 |\n|---|---|\n| A | 张 |\n| B | 李 |\n| C | 王 |";
+  const loop = makeLoop(workspace, [say(bad), say(good)]);
+
+  const result = await loop.run("请用 markdown 表格输出，列名依次为：学校、院士。");
+  assert.equal(result.reason, "completed");
+  assert.match(String(result.text), /\| B \| 李 \|/, "应以补全后的表格为准");
+});
+
+test("自己写着「仅凭/推测/未核实」的答案会被打回一次", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "guess-gate-"));
+  const loop = makeLoop(workspace, [say("仅凭推测：可能是 X，未核实。"), say("X")]);
+  const result = await loop.run("某事实的答案是什么？");
+  assert.equal(result.reason, "completed");
+  assert.equal(result.text, "X");
+});

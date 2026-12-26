@@ -254,6 +254,10 @@ export class AgentLoop {
     let staleNudgeSent = false;
     /** 零工具事实答案只打回一次。 */
     let toolFreeNudgeSent = false;
+    /** 表格题「NA/空格太多」只打回一次。 */
+    let tableGateSent = false;
+    /** 答案自认「仅凭/推测/未核实」的裸猜，只打回一次。 */
+    let guessGateSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -448,6 +452,40 @@ export class AgentLoop {
                   "请换用更接近该日期的来源重新确认；确实拿不到更新数据时，必须在结论里写明数据截止日，不能把旧数据当成当前值。",
               });
               this.log(`[loop] 答案数据日期落后 ${stale.days} 天，已要求换更新来源`);
+              continue;
+            }
+          }
+          // 表格题闸门：题目明确要表格，但终稿有较多 NA / 空单元格 → 打回一次，
+          // 要求用工具把整张表补全（期末 17–20 四道表格题曾大面积 NA）。
+          if (!tableGateSent && isTableTaskGoal(goal)) {
+            const holes = tableHoleStats(reply.text);
+            if (holes && holes.cells >= 6 && holes.missing / holes.cells > 0.15) {
+              tableGateSent = true;
+              this.session.append({
+                type: "user.message",
+                text:
+                  `（系统收尾核验，不是用户发言）你的表格里 ${holes.cells} 个单元格中有 ${holes.missing} 个是 NA/空。` +
+                  "题目要求不得省略、每格都要有内容：请用 crawl_site / enumerate_list / fetch_page（可调大 max_chars 或用 offset）" +
+                  "把同一张权威源整表读全再填；确实查不到的才写占位。",
+              });
+              this.log(`[loop] 表格有 ${holes.missing}/${holes.cells} 格为空，已要求补表`);
+              turn -= 1;
+              continue;
+            }
+          }
+          // 「裸猜」闸门：答案里自己写着「仅凭/推测/未核实/如果…」→ 打回一次，要求再查。
+          if (!guessGateSent && reply.text.trim().length > 0) {
+            if (/(仅凭|仅基于|仅二手|未核实|未核实到|推测|推断|如果.{0,24}(?:则|那么))/.test(reply.text)) {
+              guessGateSent = true;
+              this.session.append({
+                type: "user.message",
+                text:
+                  "（系统收尾核验，不是用户发言）你的结论里自己写着「仅凭 / 推测 / 未核实 / 如果…」——不要拿猜测当答案。" +
+                  "请换 2–3 组关键词（中英文都试）再搜，或打开候选页核实（图片可用 view_image / ocr 再看一遍）。" +
+                  "如果确实查不到，就只给最可能的答案本身，不要写猜测过程。",
+              });
+              this.log("[loop] 答案自认未核实/推测，已要求再查一次");
+              turn -= 1;
               continue;
             }
           }
@@ -1473,4 +1511,29 @@ function summarizeArgs(name: string, raw: string): string {
     return `query="${String(args.query ?? "")}" count=${String(args.count ?? 5)}`;
   }
   return clip(raw, 80);
+}
+
+/** 题目是否在要一个 Markdown 表格。 */
+function isTableTaskGoal(goal: string): boolean {
+  return /(?:Markdown\s*表格|表格|markdown\s*table|table)/i.test(goal) && /(?:列名|column|单元格|表头)/i.test(goal);
+}
+
+/** 统计回答里表格的单元格数与 NA / 空 / "/" 数量；不是表格返回 null。 */
+function tableHoleStats(text: string): { cells: number; missing: number } | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("|") && line.endsWith("|"));
+  if (lines.length < 2) return null;
+  let cells = 0;
+  let missing = 0;
+  for (const line of lines) {
+    const cols = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    if (cols.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, "")))) continue;
+    for (const cell of cols) {
+      cells += 1;
+      if (cell === "" || /^(NA|N\/A|n\/a|\/|-|—|未知|暂无)$/.test(cell)) missing += 1;
+    }
+  }
+  return cells > 0 ? { cells, missing } : null;
 }
