@@ -49,3 +49,25 @@ test("枚举题：只给两条清单会被打回，要求先列候选全集", as
   assert.equal(result.reason, "completed");
   assert.match(String(result.text), /Abacavir/, "应以补全后的清单为准");
 });
+
+test("表格形状：列名没按题目要求会被打回", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "table-shape-cols-"));
+  const loop = makeLoop(workspace, [
+    say("| year | count |\n|---|---|\n| 2008 | 1 |"),
+    say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |"),
+  ]);
+  const result = await loop.run("请用 Markdown 表格输出，列名依次为：年份、人数。");
+  assert.equal(result.reason, "completed");
+  assert.match(String(result.text), /\| 年份 \| 人数 \|/);
+});
+
+test("表格形状：2008-2010 年只给了两年会被打回", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "table-shape-rows-"));
+  const loop = makeLoop(workspace, [
+    say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |\n| 2009 | 2 |"),
+    say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |\n| 2009 | 2 |\n| 2010 | 3 |"),
+  ]);
+  const result = await loop.run("请整理 2008-2010 年数据，表格中的列名依次为：年份、人数。");
+  assert.equal(result.reason, "completed");
+  assert.match(String(result.text), /2010/);
+});

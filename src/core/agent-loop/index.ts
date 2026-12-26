@@ -260,6 +260,8 @@ export class AgentLoop {
     let guessGateSent = false;
     /** 枚举题（所有/全部/有哪些）清单过短，只打回一次。 */
     let enumerationNudgeSent = false;
+    /** 表格形状（列名 / 年份行数）不对，只打回一次。 */
+    let tableShapeGateSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -471,6 +473,35 @@ export class AgentLoop {
                   "把同一张权威源整表读全再填；确实查不到的才写占位。",
               });
               this.log(`[loop] 表格有 ${holes.missing}/${holes.cells} 格为空，已要求补表`);
+              turn -= 1;
+              continue;
+            }
+          }
+          // 表格形状闸门：列名是否按题目要求、年份区间行数是否够 → 打回一次
+          if (!tableShapeGateSent && isTableTaskGoal(goal) && reply.text.includes("|")) {
+            const issues: string[] = [];
+            const expected = expectedColumnsFromGoal(goal);
+            if (expected.length > 0) {
+              const missingCols = missingTableColumns(reply.text, expected);
+              if (missingCols.length > 0) issues.push("表头缺少列：" + missingCols.join("、"));
+            }
+            const range = yearRangeFromGoal(goal);
+            if (range) {
+              const rows = tableDataRowCount(reply.text);
+              const need = range[1] - range[0] + 1;
+              if (rows !== null && rows < need) {
+                issues.push(`${range[0]}–${range[1]} 至少应有 ${need} 年（每年至少一行），你只有 ${rows} 行`);
+              }
+            }
+            if (issues.length > 0) {
+              tableShapeGateSent = true;
+              this.session.append({
+                type: "user.message",
+                text:
+                  "（系统收尾核验，不是用户发言）你的表格形状不符合题目要求：" + issues.join("；") + "。 " +
+                  "请按题目给的列名逐字对齐表头，把缺的年份/行补全（可用 crawl_site / enumerate_list / fetch_page 调大 max_chars 或 offset 续读），再输出整张表。",
+              });
+              this.log(`[loop] 表格形状不对：${issues.join("；")}`);
               turn -= 1;
               continue;
             }
@@ -1579,4 +1610,64 @@ function isEnumerationGoal(goal: string): boolean {
 /** 回答里有多少行是列表项（- / * / 1. / 1、 / 1)）。 */
 function countListItems(text: string): number {
   return text.split(/\r?\n/).filter((line) => /^\s*(?:[-*•]|\d+[.)、]|\[\d+\])/.test(line)).length;
+}
+
+/** 从题面里抽出要求的列名（「列名依次为：A、B、C」或「column headers: A, B, C」）。 */
+function expectedColumnsFromGoal(goal: string): string[] {
+  const zh = /列名\s*(?:依次)?\s*(?:为|是)\s*[：:]?\s*([\s\S]*?)(?:。|不要问|$)/.exec(goal);
+  const en =
+    /columns?(?:\s+headers?)?\s*[:：]\s*([^\n]+)/i.exec(goal) ??
+    /column headers?\s+(?:are|is)\s+([^\n]+)/i.exec(goal);
+  const raw = (zh?.[1] ?? en?.[1] ?? "").trim().replace(/[。.]\s*$/, "");
+  if (!raw) return [];
+  return raw
+    .split(/[,，、;；]/)
+    .map((part) => part.replace(/^\s*and\s+/i, "").trim())
+    .filter((part) => part.length > 0);
+}
+
+function normalizeColumnName(name: string): string {
+  return name
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/[\s`*_]/g, "")
+    .replace(/[：:]/g, "")
+    .toLowerCase();
+}
+
+/** 回答的表头（第一条 | 行）里，缺少哪些题面要求的列。 */
+function missingTableColumns(text: string, expected: string[]): string[] {
+  const first = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("|") && line.endsWith("|"));
+  if (!first) return expected;
+  const header = first.split("|").slice(1, -1).map((cell) => normalizeColumnName(cell));
+  return expected.filter((col) => {
+    const want = normalizeColumnName(col);
+    return !header.some((cell) => cell === want || cell.includes(want) || want.includes(cell));
+  });
+}
+
+/** 题面里的年份区间（如 2008-2024 年）→ [from, to]。 */
+function yearRangeFromGoal(goal: string): [number, number] | null {
+  const match = /(19\d{2}|20\d{2})\s*年?\s*[-–—~至到]\s*(19\d{2}|20\d{2})\s*年?/.exec(goal);
+  if (!match) return null;
+  const from = Number(match[1]);
+  const to = Number(match[2]);
+  if (!(to > from) || to - from > 50) return null;
+  return [from, to];
+}
+
+/** 回答里 Markdown 表格的数据行数（不含表头与分隔行）；没有表格 → null。 */
+function tableDataRowCount(text: string): number | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("|") && line.endsWith("|"));
+  if (lines.length < 2) return null;
+  const rows = lines.filter((line) => {
+    const cols = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    return !cols.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, "")));
+  });
+  return Math.max(0, rows.length - 1);
 }
