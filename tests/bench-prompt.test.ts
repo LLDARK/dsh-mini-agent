@@ -134,3 +134,19 @@ test("名单/表格题要求按权威名单页逐项列全、字段去主页核�
   assert.match(text, /逐项列全/);
   assert.match(text, /没有漏行/);
 });
+
+test("提示词：新增换路总纲与工具用法，答题流程编号不重复", () => {
+  const text = prompt();
+  assert.match(text, /查不到时怎么换路/);
+  assert.match(text, /工具怎么选/);
+  const section = text.slice(text.indexOf("## 答题流程"), text.indexOf("## 人物属性题"));
+  const numbers = [...section.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+  assert.deepEqual(numbers, Array.from({ length: 26 }, (_, i) => i + 1), "编号应从 1 到 26 连续不重复");
+});
+
+test("不确定时也要给最可能结论（不再只说未能确认）", () => {
+  const text = prompt();
+  assert.match(text, /先给出最可能的结论/);
+  assert.match(text, /不要只回「未能确认」/);
+  assert.match(text, /每个小问、每一行每一个应填字段都要有内容/);
+});

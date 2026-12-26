@@ -261,6 +261,18 @@ export class AgentLoop {
         turns = turn;
         this.repairIfNeeded();
 
+        // 最后一轮：不再给工具，强制收尾——避免把轮数全花在工具调用上却没写答案
+        if (turn >= this.maxTurns) {
+          const forced = await this.finalTurn(
+            goal,
+            "（系统提示）这是最后一轮，不要再调用任何工具。请立即根据上面已经拿到的全部信息直接给出最终答案；信息不全也要给出最可能的答案，不要只回「无法确定」。",
+            signal,
+          );
+          if (forced) lastText = forced;
+          if (signal?.aborted) return cancelled();
+          break;
+        }
+
         const prepared = this.prepare(goal);
         this.log(
           `[turn ${turn}] context ${prepared.messages.length} 条消息 / ~${prepared.estimatedTokens} tokens`,

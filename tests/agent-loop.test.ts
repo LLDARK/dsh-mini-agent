@@ -156,3 +156,26 @@ test("agent loop：第二次提问不继承上一轮的重复判定", async () =
     "上一轮的调用签名不能残留到新的一轮，否则新问题第一次调用就被当成重复",
   );
 });
+
+test("最后一轮不再给工具，强制收尾出答案", async () => {
+  const workspace = makeWorkspace();
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const provider = new ScriptedProvider([
+    callTool("c1", "read_file", { path: "data.txt" }),
+    say("最终答案：文件有两行。"),
+  ]);
+  const loop = new AgentLoop({
+    provider,
+    registry: createDefaultRegistry(),
+    session,
+    workspace,
+    maxTurns: 2,
+  });
+  const result = await loop.run("读取 data.txt 并回答");
+  assert.equal(result.turns, 2);
+  assert.match(result.text, /两行/);
+  const lastRequest = provider.requests.at(-1)!;
+  assert.deepEqual(lastRequest.tools, [], "最后一轮不应再给工具");
+  const lastMessages = lastRequest.messages;
+  assert.match(JSON.stringify(lastMessages.at(-1)), /最后一轮/);
+});
