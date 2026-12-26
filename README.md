@@ -60,7 +60,7 @@ npm run crawl -- job.json --every 60   # 每 60 秒一轮（refresh + 续爬）�
 ### 渐进式披露（load_tools）
 
 工具分两层：默认只暴露核心工具（`web_search`、`fetch_page`、`crawl_site`、`crawl_status`、`read_file`、`write_file`）；
-其余（`extract_links`、`enumerate_list`、`view_image`、`youtube`、`render_page`）调用 `load_tools` 列出后按需启用。
+其余（`extract_links`、`enumerate_list`、`view_image`、`ocr`、`youtube`、`render_page`）调用 `load_tools` 列出后按需启用。
 `load_tools` 不传参数 → 列出全部工具与用途；传 `names` → 启用，下一轮起可用。
 每个请求的 `tools` 与系统提示词的工具清单都只含已启用的工具。
 ## 已实现的能力
@@ -76,6 +76,7 @@ npm run crawl -- job.json --every 60   # 每 60 秒一轮（refresh + 续爬）�
 | **fetch_page**：自带抓取器（HTML → 正文 + 图片直链；`offset` 分段续读；页面主要图片自动附上给模型；PDF/文档抽取） | `src/core/tools/fetch-page.ts` |
 | **crawl_site**：持久爬取任务（BFS / robots / 限速 / 并发 / 去重 / 检查点 / 续爬 / refresh 增量 / fields） | `src/core/tools/crawl-site.ts` |
 | **crawl_status**：只读检查点，查看爬取进度 | `src/core/tools/crawl-site.ts` |
+| **ocr**：本地 OCR（Tesseract）——图片 / 文字层 PDF / 扫描版 PDF（扫描页渲染后 OCR，最多 5 页） | src/core/tools/ocr.ts |
 | **渐进式披露**：`load_tools` 按需启用进阶工具 | `src/core/agent-loop/index.ts` |
 | fetch_page / read_file / write_file / list_dir（带工作区沙箱） | `src/core/tools/` |
 | 插件式装配：`createAgent()` 门面替换 provider 即可换模型 | `src/core/agent/index.ts` |
@@ -138,7 +139,7 @@ src/
     env.ts                   .env 加载器
     llm/                     DeepSeek 客户端（含模型名回退）+ 测试用脚本化模型
     session/                 事件流、投影、压缩、修复、分叉
-    tools/                   工具注册 + web_search / image_search / web_fetch / fetch_page / crawl_site / crawl_status / 文件工具
+    tools/                   工具注册 + web_search / image_search / web_fetch / fetch_page / crawl_site / crawl_status / ocr / 文件工具
     scope/                   工作区路径沙箱
     system-prompt/           运行期系统提示词
     agent-loop/              主循环（核心）

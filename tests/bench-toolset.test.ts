@@ -32,3 +32,7 @@ test("纯问答不会外露 crawl_site / write_file（走 load_tools）", () => 
   assert.equal(tools.includes("crawl_site"), false);
   assert.equal(tools.includes("write_file"), false);
 });
+test("题面带图片附件：加 ocr", () => {
+  const tools = selectBenchCoreTools("请看 ![附件 1](https://example.com/a.png) 里写了什么");
+  assert.ok(tools.includes("ocr"));
+});
