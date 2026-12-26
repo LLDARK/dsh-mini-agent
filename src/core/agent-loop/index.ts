@@ -13,6 +13,9 @@ import { buildRepairDrafts } from "../session/repair";
 import { LoopGuard } from "../session/tool-history";
 import { Session } from "../session";
 import { envInt } from "../env";
+
+/** 闸门打回一轮至少要剩的时间：一次模型响应约 25–45s。剩余不够就不打回（不提前收尾）。 */
+const NUDGE_MIN_REMAINING_MS = 30_000;
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
 import { classifySource } from "../tools/web-search";
@@ -371,9 +374,12 @@ export class AgentLoop {
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
+          // 时间保护：打回要再跑一轮模型（25–45s）；剩余预算不够时闸门直接跳过，接受当前答案。
+          const canNudge = this.enoughTimeForNudge();
           // 零工具事实答案：一次检索都没做却给出事实结论，等于凭记忆作答。
           // 打回一次要求先核验；第二次仍然零工具就放行，但标注「未经检索」。
           if (
+            canNudge &&
             this.toolFreeGuard &&
             toolCalls === 0 &&
             !toolFreeNudgeSent &&
@@ -392,7 +398,7 @@ export class AgentLoop {
           }
           // 跑分模式：不接受「没找到 / 无法确定」这种放弃性答复——那等于主动弃题。
           // 退回一轮，要求它把已经查到的证据里最可能的结论写出来。
-          if (this.rejectGiveUp && gaveUps < 1 && isGiveUpAnswer(reply.text)) {
+          if (canNudge && this.rejectGiveUp && gaveUps < 1 && isGiveUpAnswer(reply.text)) {
             gaveUps += 1;
             this.session.append({
               type: "user.message",
@@ -407,6 +413,7 @@ export class AgentLoop {
           // 收尾前的证据检查：一次页面都没打开却给出确定结论，打回一次，
           // 要求打开 1 个候选核验，或在结论里标注「仅二手摘要」。最多一次。
           if (
+            canNudge &&
             !unverifiedNudgeSent &&
             fetchAttempts === 0 &&
             candidates.length > 0 &&
@@ -426,7 +433,7 @@ export class AgentLoop {
           }
           // 专名核验：结论里写了具体学校/机构/地名，但本次检索与抓取的内容里从没出现过，
           // 多半是参数记忆补出来的。打回一次，要求核验或改成「未核实」。
-          if (!entityNudgeSent && reply.text.trim().length >= 8) {
+          if (canNudge && !entityNudgeSent && reply.text.trim().length >= 8) {
             const evidence = this.session.all
               .filter((event): event is Extract<AgentEvent, { type: "tool.result" }> => event.type === "tool.result")
               .map((event) => event.content)
@@ -448,7 +455,7 @@ export class AgentLoop {
           }
           // 时效核对：题目要「截至某日」，答案却用了一个明显更早的数据日期。
           // 只认「截至/数据/快照…+日期」这种带标记的写法，避免把发布日期当数据日期。
-          if (!staleNudgeSent) {
+          if (canNudge && !staleNudgeSent) {
             const stale = staleDataDate(goal, reply.text);
             if (stale) {
               staleNudgeSent = true;
@@ -465,7 +472,7 @@ export class AgentLoop {
           }
           // 表格题闸门：题目明确要表格，但终稿有较多 NA / 空单元格 → 打回一次，
           // 要求用工具把整张表补全（期末 17–20 四道表格题曾大面积 NA）。
-          if (!tableGateSent && isTableTaskGoal(goal)) {
+          if (canNudge && !tableGateSent && isTableTaskGoal(goal)) {
             const holes = tableHoleStats(reply.text);
             if (holes && holes.cells >= 6 && holes.missing / holes.cells > 0.15) {
               tableGateSent = true;
@@ -482,7 +489,7 @@ export class AgentLoop {
             }
           }
           // 表格形状闸门：列名是否按题目要求、年份区间行数是否够 → 打回一次
-          if (!tableShapeGateSent && isTableTaskGoal(goal) && reply.text.includes("|")) {
+          if (canNudge && !tableShapeGateSent && isTableTaskGoal(goal) && reply.text.includes("|")) {
             const issues: string[] = [];
             const expected = expectedColumnsFromGoal(goal);
             if (expected.length > 0) {
@@ -513,6 +520,7 @@ export class AgentLoop {
           // 图片题闸门：附件图题但没用 view_image / ocr 看过细节 → 打回一次，
           // 要求「读图 → 写出实体词 → 再检索核实」。
           if (
+            canNudge &&
             !imageGateSent &&
             /!\[[^\]]*\]\(https?:\/\//.test(goal) &&
             (counts.get("view_image") ?? 0) === 0 &&
@@ -532,7 +540,7 @@ export class AgentLoop {
           }
           // 多线索题闸门：题面是「满足以下条件」「following conditions」这类多条件题，
           // 终稿还没逐条核验 → 打回一次，要求在推理里逐条编号打勾。
-          if (!clueGateSent && isMultiClueGoal(goal)) {
+          if (canNudge && !clueGateSent && isMultiClueGoal(goal)) {
             clueGateSent = true;
             this.session.append({
               type: "user.message",
@@ -545,7 +553,7 @@ export class AgentLoop {
             continue;
           }
           // 「裸猜」闸门：答案里自己写着「仅凭/推测/未核实/如果…」→ 打回一次，要求再查。
-          if (!guessGateSent && reply.text.trim().length > 0) {
+          if (canNudge && !guessGateSent && reply.text.trim().length > 0) {
             if (/(仅凭|仅基于|仅二手|未核实|未核实到|推测|推断|如果.{0,24}(?:则|那么))/.test(reply.text)) {
               guessGateSent = true;
               this.session.append({
@@ -562,7 +570,7 @@ export class AgentLoop {
           }
           // 枚举题闸门：题目要「所有 / 全部 / 有哪些」但清单太短 → 打回一次，
           // 要求先列权威全集、逐条打勾再输出（E7 只列了 2 个 NRTI）。
-          if (!enumerationNudgeSent && !isMultiClueGoal(goal) && isEnumerationGoal(goal) && reply.text.trim().length > 0) {
+          if (canNudge && !enumerationNudgeSent && !isMultiClueGoal(goal) && isEnumerationGoal(goal) && reply.text.trim().length > 0) {
             if (!tableHoleStats(reply.text) && countListItems(reply.text) < 3) {
               enumerationNudgeSent = true;
               this.session.append({
@@ -578,7 +586,7 @@ export class AgentLoop {
             }
           }
           const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
-          if (missing.length > 0 && !nudged) {
+          if (canNudge && missing.length > 0 && !nudged) {
             nudged = true;
             this.session.append({ type: "user.message", text: deliverableHint(missing) });
             this.log(`[loop] 交付物缺失（${missing.join("/")}），补一轮`);
@@ -784,6 +792,12 @@ export class AgentLoop {
   private outOfTime(): boolean {
     if (this.deadlineAt === undefined) return false;
     return Date.now() >= this.deadlineAt - this.finalReserveMs;
+  }
+
+  /** 剩余时间够不够再打回一轮（模型响应 25–45s）。不够时闸门跳过、接受当前答案；outOfTime 线不变。 */
+  private enoughTimeForNudge(): boolean {
+    if (this.deadlineAt === undefined) return true;
+    return this.deadlineAt - this.finalReserveMs - Date.now() >= NUDGE_MIN_REMAINING_MS;
   }
 
   private finalInstruction(): string {
