@@ -40,8 +40,8 @@ const SAFETY_MARGIN_MS = 8_000;
 const FINAL_RESERVE_MS = 55_000;
 /** 模型单次请求超时：必须小于 FINAL_RESERVE_MS，收尾那一轮才来得及。 */
 const MODEL_TIMEOUT_MS = 50_000;
-const DEFAULT_MAX_TURNS = 12;
-const DEFAULT_SEARCH_BUDGET = 16;
+const DEFAULT_MAX_TURNS = 24;
+const DEFAULT_SEARCH_BUDGET = 24;
 
 export interface BenchRunOptions {
   args: BenchArgs;

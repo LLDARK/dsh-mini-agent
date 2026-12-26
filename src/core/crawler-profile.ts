@@ -19,13 +19,13 @@ import { webSearchTool } from "./tools/web-search";
 /** 爬虫口径的默认参数。改这里，交互与跑分同时生效。 */
 export const CRAWLER_PROFILE = {
   /** 单次请求最多带多少 token。 */
-  maxInputTokens: 80_000,
+  maxInputTokens: 100_000,
   /** 保留最近多少条消息不折叠。 */
   keepRecentMessages: 16,
   /** 单轮任务最多几轮工具调用。 */
-  maxTurns: 12,
+  maxTurns: 24,
   /** 检索类工具总预算。 */
-  searchBudget: 16,
+  searchBudget: 24,
   /** 零工具事实答案打回。 */
   toolFreeGuard: true,
   /** 不接受「没找到」式收尾。 */

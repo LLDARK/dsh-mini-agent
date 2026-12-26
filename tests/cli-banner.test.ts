@@ -27,7 +27,7 @@ test("crawler 口径：横幅显示 profile 名与预算", () => {
 test("default 口径：横幅显示宽松交互，不显示跑分预算", () => {
   const text = strip(bannerLines({ ...BASE, profile: "default" }).join("\n"));
   assert.match(text, /default · 宽松交互/);
-  assert.doesNotMatch(text, /80k\/16\/16/);
+  assert.doesNotMatch(text, /100k\/16\/24/);
 });
 
 test("profileLine 从参数读取名称，不依赖全局状态", () => {
