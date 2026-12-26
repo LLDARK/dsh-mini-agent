@@ -1337,7 +1337,16 @@ export function pickBestCandidate(pool: readonly ScoredCandidate[]): string {
 /** 实体位置的前缀词：这些词后面跟的通常是具体专名。 */
 const ENTITY_PREFIX = /(?:在|毕业于|就读于|来自|位于|就职于|任职于)/;
 /** 结论里出现 URL 时，拉丁词会被拆出一堆无意义片段，这些要跳过。 */
-const LATIN_NOISE = new Set(["http", "https", "www", "html", "com", "org", "cn", "net"]);
+const LATIN_NOISE = new Set([
+  "http", "https", "www", "html", "com", "org", "cn", "net",
+  // 英文普通词 / 格式词不能当专名（期末考里 markdown、region、paragraph… 被误报过）
+  "markdown", "table", "column", "row", "paragraph", "region", "official", "floors", "floor",
+  "both", "among", "asian", "the", "and", "for", "with", "from", "this", "that", "these", "those",
+  "was", "were", "are", "not", "but", "all", "any", "can", "had", "has", "have", "its", "our",
+  "your", "they", "them", "their", "then", "than", "there", "here", "also", "more", "most", "such",
+  "other", "some", "into", "over", "under", "about", "after", "before", "between", "during",
+  "while", "when", "where", "what", "which", "who", "why", "how", "using", "used", "based",
+]);
 /**
  * 学位、来源、元信息类通用词：不是专名，不能拿去证据里核验。
  * 误把它们当专名会把模型从正确方向推开（Q5 的「（学士）」就是这样被误伤的）。
@@ -1398,6 +1407,9 @@ export function extractAnswerEntities(answer: string): string[] {
   }
   for (const match of answer.matchAll(/\b[A-Za-z][A-Za-z0-9.-]{2,}\b/g)) {
     const token = match[0];
+    // 全小写普通英文词（markdown/region/paragraph/floors…）不当专名；
+    // 带大写或数字的才算（UIUC、GPT-4、Jiang…）
+    if (/^[a-z][a-z-]+$/.test(token)) continue;
     if (!LATIN_NOISE.has(token.toLowerCase())) found.add(token);
   }
   return [...found];

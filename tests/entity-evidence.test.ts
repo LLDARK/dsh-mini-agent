@@ -216,3 +216,10 @@ test("打回消息标 origin=system，且投影后仍是 user 角色（模型可
   assert.equal(projected.at(-1)!.role, "user", "投影后仍是 user，模型才收得到反馈");
   assert.match(String(projected.at(-1)!.content), /系统收尾核验/);
 });
+
+test("英文常用词/格式词不当专名（期末 markdown/region/paragraph 误报）", () => {
+  for (const word of ["markdown", "region", "paragraph", "floors", "Among", "Both", "official", "Asian"]) {
+    assert.deepEqual(extractAnswerEntities(`答案 ${word} 内容`), [], `不应把 ${word} 当专名`);
+  }
+  assert.ok(extractAnswerEntities("UIUC").includes("UIUC"), "真缩写仍要保留");
+});
