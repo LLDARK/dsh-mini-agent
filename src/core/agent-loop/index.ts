@@ -20,6 +20,9 @@ import { envInt } from "../env";
  * 截断并转 finalTurn（还剩 46.5s）兜底，所以不会因此超时。
  */
 const NUDGE_MIN_REMAINING_MS = 0;
+
+/** 整个 run 的终稿打回总上限（各类闸门仍各最多一次）。连续打回易把答案改偏。 */
+const MAX_FINAL_NUDGES = 2;
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
 import { classifySource } from "../tools/web-search";
@@ -76,6 +79,8 @@ export interface AgentLoopOptions {
   coreTools?: string[];
   /** 把 provider 返回的 reasoning 落进 session，仅作审计证据（不投影、不进请求）。 */
   persistReasoning?: boolean;
+  /** 专名核验（entityNudge）：默认开。它按「字面出现在证据里」判断，翻译/品牌/表头都会误报，bench 里关掉。 */
+  entityGuard?: boolean;
   log?: (line: string) => void;
   sessionDir?: string;
 }
@@ -159,6 +164,7 @@ export class AgentLoop {
   private readonly saturationNudge: boolean;
   private readonly rejectGiveUp: boolean;
   private readonly toolFreeGuard: boolean;
+  private readonly entityGuard: boolean;
   private readonly progressiveTools: boolean;
   private readonly coreTools: string[];
   /** 本轮已启用的工具名（progressiveTools 开启时使用）；非渐进模式为 null。 */
@@ -186,6 +192,7 @@ export class AgentLoop {
     this.saturationNudge = options.saturationNudge !== false;
     this.rejectGiveUp = options.rejectGiveUp === true;
     this.toolFreeGuard = options.toolFreeGuard === true;
+    this.entityGuard = options.entityGuard !== false;
     this.progressiveTools = options.progressiveTools === true;
     this.coreTools = options.coreTools ?? [];
     this.persistReasoning = options.persistReasoning === true;
@@ -382,8 +389,11 @@ export class AgentLoop {
         if (reply.text) this.log(`[turn ${turn}] assistant: ${clip(reply.text, 160)}`);
 
         if (reply.toolCalls.length === 0) {
-          // 时间保护：打回要再跑一轮模型（25–45s）；剩余预算不够时闸门直接跳过，接受当前答案。
-          const canNudge = this.enoughTimeForNudge();
+          // 时间保护 + 全局上限：整个 run 最多打回 MAX_FINAL_NUDGES 次（已打回过的次数按 session 里的核验消息计）。
+          const finalGateNudges = this.session
+            .filter("user.message")
+            .filter((event) => event.text.includes("系统收尾核验")).length;
+          const canNudge = this.enoughTimeForNudge() && finalGateNudges < MAX_FINAL_NUDGES;
           // 零工具事实答案：一次检索都没做却给出事实结论，等于凭记忆作答。
           // 打回一次要求先核验；第二次仍然零工具就放行，但标注「未经检索」。
           if (
@@ -441,7 +451,7 @@ export class AgentLoop {
           }
           // 专名核验：结论里写了具体学校/机构/地名，但本次检索与抓取的内容里从没出现过，
           // 多半是参数记忆补出来的。打回一次，要求核验或改成「未核实」。
-          if (canNudge && !entityNudgeSent && reply.text.trim().length >= 8) {
+          if (canNudge && this.entityGuard && !entityNudgeSent && reply.text.trim().length >= 8) {
             const evidence = this.session.all
               .filter((event): event is Extract<AgentEvent, { type: "tool.result" }> => event.type === "tool.result")
               .map((event) => event.content)

@@ -104,7 +104,7 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     baseUrl: options.args.baseUrl,
     models: modelCandidates(options.args),
     // 事实题要稳定复现，温度压到最低；重试只给一次，避免在临近截止时把时间花在退避上
-    temperature: 0.1,
+    temperature: 0,
     // 平台代理偶尔会在握手/转发上抖一下，多重试一次比整题作废划算
     maxRetries: 2,
     timeoutMs: MODEL_TIMEOUT_MS,
@@ -138,6 +138,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     rejectGiveUp: true,
     // 零工具事实答案等于凭记忆作答：打回一次要求先检索（交互模式不启用）
     toolFreeGuard: true,
+    // 专名核验按「字面出现在证据里」判断，翻译/品牌/表头都会误报（回放里 4 题 4 误报）→ bench 关掉
+    entityGuard: false,
     // 思考过程落进 session 作为审计证据（不投影、不进请求）
     persistReasoning: true,
     // 跑分不做渐进披露：直接暴露注册表里的全部工具

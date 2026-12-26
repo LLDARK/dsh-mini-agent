@@ -168,3 +168,44 @@ test("fetch_page 单次超时收紧到 15s", async () => {
   const { fetchPageTool } = await import("../src/core/tools/fetch-page");
   assert.equal(fetchPageTool.timeoutMs, 15_000);
 });
+
+test("全局上限：整个 run 最多打回 2 次（第 3 次闸门不再触发）", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "nudge-cap-"));
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const loop = new AgentLoop({
+    provider: new ScriptedProvider([
+      say("| year | count |\n|---|---|\n| 2008 | 1 |"),
+      say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |\n| 2009 | 2 |"),
+      say("| 年份 | 人数 |\n|---|---|\n| 2008 | NA |\n| 2009 | 2 |\n| 2010 | NA |"),
+    ]),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 6,
+    deliverables: false,
+  });
+  const result = await loop.run("请整理 2008-2010 年数据，表格中的列名依次为：年份、人数。");
+  assert.equal(result.reason, "completed");
+  const nudges = session.filter("user.message").filter((event) => event.text.includes("系统收尾核验"));
+  assert.equal(nudges.length, 2, "第 3 次闸门应被全局上限挡住");
+  assert.match(String(result.text), /NA/, "第 3 次回答直接接受");
+});
+
+test("entityGuard:false 时不做专名打回（bench 口径）", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "entity-off-"));
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const loop = new AgentLoop({
+    provider: new ScriptedProvider([say("他毕业于北京大学")]),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+    deliverables: false,
+    entityGuard: false,
+  });
+  const result = await loop.run("某人的母校是哪里？");
+  assert.equal(result.reason, "completed");
+  assert.equal(result.text, "他毕业于北京大学");
+  const nudges = session.filter("user.message").filter((event) => event.text.includes("系统收尾核验"));
+  assert.equal(nudges.length, 0);
+});
