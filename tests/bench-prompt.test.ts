@@ -132,7 +132,7 @@ test("交付格式：第一行就是答案本身 + 完整性要求", () => {
   assert.match(text, /不要因为某一项不确定就把整份结论写成「无法确认」/);
 });
 
-test("提示词：换路总纲、工具用法、工作流程编号 1–25 不重复（另含爬取任务小节）", () => {
+test("提示词：换路总纲、工具用法、工作流程编号 1–26 不重复（另含爬取任务小节）", () => {
   const text = prompt();
   assert.match(text, /查不到时怎么换路/);
   assert.match(text, /工具怎么选/);
@@ -141,12 +141,13 @@ test("提示词：换路总纲、工具用法、工作流程编号 1–25 不重
   assert.match(text, /图片题的硬流程/);
   assert.match(text, /新闻截图题/);
   assert.match(text, /文字给参照点、画面给另一部分时/);
+  assert.match(text, /从图片生成搜索词/);
   const flowEnd = Math.min(
     ...["## 批量爬取任务", "## 人物属性类任务"].map((m) => text.indexOf(m)).filter((i) => i >= 0),
   );
   const section = text.slice(text.indexOf("## 工作流程"), flowEnd);
   const numbers = [...section.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
-  assert.deepEqual(numbers, Array.from({ length: 25 }, (_, i) => i + 1), "编号应从 1 到 21 连续不重复");
+  assert.deepEqual(numbers, Array.from({ length: 26 }, (_, i) => i + 1), "编号应从 1 到 21 连续不重复");
 });
 
 test("不确定时也要给最可能结论（不再只说未能确认）", () => {
