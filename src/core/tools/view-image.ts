@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { spawn } from "node:child_process";
 
 import type { Tool, ToolResult } from "../types";
 
@@ -29,6 +30,38 @@ function toArray(raw: unknown): string[] {
   return [];
 }
 
+/** 用 PIL 裁剪并放大局部（0–1 相对坐标），返回 PNG buffer；失败返回 undefined（退回原图）。 */
+function cropWithPython(file: string, crop: number[], outFile: string): Promise<Buffer | undefined> {
+  const script = [
+    "import sys",
+    "from PIL import Image",
+    "im = Image.open(sys.argv[1])",
+    "w, h = im.size",
+    "x0, y0, x1, y1 = [max(0.0, min(1.0, float(v))) for v in sys.argv[3:7]]",
+    "box = (int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h))",
+    "if box[2] - box[0] < 2 or box[3] - box[1] < 2: sys.exit(1)",
+    "c = im.crop(box)",
+    "scale = max(1.0, min(3.0, 1200 / max(1, c.width)))",
+    "c = c.resize((int(c.width * scale), int(c.height * scale)))",
+    "c.convert('RGB').save(sys.argv[2], 'PNG')",
+  ].join("\n");
+  return new Promise((resolve) => {
+    const child = spawn(process.env.DSH_PYTHON_PATH ?? "python", ["-c", script, file, outFile, ...crop.map(String)], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", () => resolve(undefined));
+    child.on("close", async (code) => {
+      if (code !== 0) return resolve(undefined);
+      try {
+        const { readFile } = await import("node:fs/promises");
+        resolve(await readFile(outFile));
+      } catch {
+        resolve(undefined);
+      }
+    });
+  });
+}
 export const viewImageTool: Tool = {
   schema: {
     name: "view_image",
@@ -41,6 +74,12 @@ export const viewImageTool: Tool = {
         url: { type: "string", description: "图片直链（http/https 或 data: URI）" },
         urls: { type: "array", items: { type: "string" }, description: "多张图片直链，最多 3 张" },
         note: { type: "string", description: "想从图里读什么（可选），会一并告诉模型" },
+        crop: {
+          type: "array",
+          items: { type: "number" },
+          description:
+            "可选：只看局部并放大。四个 0–1 的小数 [x0,y0,x1,y1]，相对整张图的位置（例如红圈区域）。人物/字太小看不清时用。",
+        },
       },
       additionalProperties: false,
     },
@@ -94,7 +133,18 @@ export const viewImageTool: Tool = {
         const hash = createHash("sha256").update(buffer).digest("hex").slice(0, 16);
         const name = `${hash}${EXT_BY_MIME[mime]}`;
         await writeFile(join(dir, name), buffer);
-        images.push(`data:${mime};base64,${buffer.toString("base64")}`);
+        let viewBuffer: Buffer = buffer;
+        const cropArg = Array.isArray(args.crop) ? args.crop.map((v) => Number(v)) : undefined;
+        if (cropArg && cropArg.length === 4 && cropArg.every((v) => Number.isFinite(v))) {
+          const cropped = await cropWithPython(join(dir, name), cropArg, join(dir, `crop-${hash}.png`));
+          if (cropped && cropped.byteLength > 0) {
+            viewBuffer = cropped;
+            notes.push(`${label} 已裁剪放大：${JSON.stringify(cropArg)}`);
+          } else {
+            notes.push(`${label} 裁剪失败，显示原图`);
+          }
+        }
+        images.push(`data:${viewBuffer === buffer ? mime : "image/png"};base64,${viewBuffer.toString("base64")}`);
         notes.push(`${label} 已加载：${url.length > 120 ? url.slice(0, 120) + "…" : url}（${Math.round(buffer.byteLength / 1024)}KB，${extname(name)}）`);
       } catch (error) {
         notes.push(`${label} 下载失败：${(error as Error).message}`);
