@@ -443,3 +443,88 @@ export const crawlSiteTool: Tool = {
     }
   },
 };
+
+/** 读取某个爬取任务的检查点与进度（crawl_status 用）。 */
+export async function readCrawlStatus(
+  workspace: string,
+  options: { seed?: string; output?: string },
+): Promise<{ found: boolean; state?: CrawlState; outputRel?: string; stateRel?: string }> {
+  let outputAbs: string;
+  if (options.output && options.output.trim()) {
+    outputAbs = resolve(workspace, options.output.trim());
+    if (relative(workspace, outputAbs).startsWith("..")) return { found: false };
+  } else if (options.seed && options.seed.trim()) {
+    let host = "";
+    try {
+      host = new URL(options.seed).hostname;
+    } catch {
+      return { found: false };
+    }
+    outputAbs = pathsFor(workspace, host).outputAbs;
+  } else {
+    return { found: false };
+  }
+  const stateAbs = `${outputAbs}.state.json`;
+  try {
+    const state = JSON.parse(await readFile(stateAbs, "utf8")) as CrawlState;
+    if (!state || state.version !== 1) return { found: false };
+    return {
+      found: true,
+      state,
+      outputRel: relative(workspace, outputAbs).replace(/\\/g, "/"),
+      stateRel: relative(workspace, stateAbs).replace(/\\/g, "/"),
+    };
+  } catch {
+    return { found: false };
+  }
+}
+
+export const crawlStatusTool: Tool = {
+  schema: {
+    name: "crawl_status",
+    description:
+      "查看一个 crawl_site 爬取任务的进度：已访问多少页、队列还剩多少、已写入多少结果、最近更新时间；" +
+      "传入 seed 或 output（结果 JSONL 路径）定位任务。不抓取任何页面，只读检查点。",
+    parameters: {
+      type: "object",
+      properties: {
+        seed: { type: "string", description: "crawl_site 用过的种子 URL（与 output 二选一）" },
+        output: { type: "string", description: "crawl_site 用过的 output 路径（相对工作区；与 seed 二选一）" },
+      },
+      additionalProperties: false,
+    },
+  },
+  async run(args, ctx): Promise<ToolResult> {
+    const seed = typeof args.seed === "string" ? args.seed.trim() : "";
+    const output = typeof args.output === "string" ? args.output.trim() : "";
+    if (!seed && !output) return { ok: false, content: "需要 seed 或 output 来定位爬取任务" };
+    const status = await readCrawlStatus(ctx.workspace, {
+      ...(seed ? { seed } : {}),
+      ...(output ? { output } : {}),
+    });
+    if (!status.found || !status.state) {
+      return { ok: false, content: "没有找到该任务的检查点：可能还没用 crawl_site 抓过，或 output 路径不对。" };
+    }
+    const state = status.state;
+    const pendingSample = state.pending.slice(0, 5).map((item) => `  - ${item.url}（depth ${item.depth}）`);
+    return {
+      ok: true,
+      content: [
+        `种子：${state.seed}`,
+        `已抓取 ${state.fetched} 页｜跳过 ${state.skipped}｜失败 ${state.failed}｜队列剩余 ${state.pending.length} 页（visited ${state.visited.length}）`,
+        ...(pendingSample.length > 0 ? ["队列里的前几项：", ...pendingSample] : []),
+        `结果文件：${status.outputRel}（检查点：${status.stateRel}）`,
+        `更新时间：${state.updatedAt}`,
+        state.pending.length > 0 ? "还有队列未完成：再用同参数调用 crawl_site 即可续爬。" : "队列已清空。",
+      ].join("\n"),
+      meta: {
+        visited: state.visited.length,
+        pending: state.pending.length,
+        fetched: state.fetched,
+        skipped: state.skipped,
+        failed: state.failed,
+        output: status.outputRel,
+      },
+    };
+  },
+};

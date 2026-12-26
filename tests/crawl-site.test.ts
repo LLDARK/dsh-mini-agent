@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { runCrawl } from "../src/core/tools/crawl-site";
+import { crawlStatusTool, runCrawl } from "../src/core/tools/crawl-site";
 
 async function withServer(handler: (url: string) => { status?: number; body: string }, fn: (base: string) => Promise<void>) {
   const requests: string[] = [];
@@ -81,6 +81,14 @@ test("crawl_site：BFS 抓同站页面、遵守 robots、结果落盘", async ()
     const urls = lines.map((line) => JSON.parse(line).url);
     assert.ok(urls.some((u) => u.endsWith("/a")));
     assert.ok(!urls.some((u) => u.endsWith("/private")), "robots 禁止的页面不应写入结果");
+
+    const status = await crawlStatusTool.run(
+      { seed: `${base}/a`, output: "out/pages.jsonl" },
+      { workspace, sessionId: "t" } as never,
+    );
+    assert.equal(status.ok, true, String(status.content));
+    assert.match(status.content, /已抓取 3 页/);
+    assert.match(status.content, /队列已清空/);
   } finally {
     server.close();
   }
