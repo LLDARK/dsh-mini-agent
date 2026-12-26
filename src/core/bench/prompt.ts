@@ -94,7 +94,7 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     `13. ${TOP_ITEM_RULE}`,
     `14. ${COUNTING_RULE}`,
     `15. ${PAPER_RULE}`,
-    "16. **表格 / 名单 / 多行数据**：在**推理中**逐行列出所有候选再比对，别扫一眼就下结论；名单类先找权威源名单页（学院官网名单、招考公告汇总、政府名录）**逐项列全**，每个字段去本人主页/官方简介核实，查不到才写 `NA` / `/`；列完对一遍条数，确认没有漏行。",
+    "16. **表格 / 名单 / 多行数据**：在**推理中**逐行列出所有候选再比对，别扫一眼就下结论；名单类先找权威源名单页（学院官网名单、招考公告汇总、政府名录）**逐项列全**，每个字段去本人主页/官方简介核实，查不到才写 `NA` / `/`；列完对一遍条数，确认没有漏行。题目说「不得省略 / 每格都要有内容」时：先找**同一张权威源整表**一次读全（fetch_page 把 max_chars 调大，或用 offset 续读；整列表也可用 crawl_site / enumerate_list），**不要拿 NA 当退路**，确实查不到才写占位。",
     `17. ${CHART_RULE}`,
     `18. ${NAME_BACKTRANSLATION_RULE}`,
     `19. ${RESEARCH_RULE}`,

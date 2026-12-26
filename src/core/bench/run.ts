@@ -24,7 +24,6 @@ import { readFileTool, writeFileTool } from "../tools/fs-tools";
 import { webSearchTool } from "../tools/web-search";
 import type { BenchArgs } from "./args";
 import { buildBenchPrompt } from "./prompt";
-import { selectBenchCoreTools } from "./toolset";
 import { buildTrace, serializeTrace, validateTrace } from "./trace";
 import { collectImageAttachments } from "./attachments";
 import { debugEnabled, dumpDebug } from "./debug";
@@ -145,9 +144,9 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     toolFreeGuard: true,
     // 思考过程落进 session 作为审计证据（不投影、不进请求）
     persistReasoning: true,
-    // 渐进式披露：初始只暴露核心工具，其余通过 load_tools 按需启用
-    progressiveTools: true,
-    // 按题面裁剪首轮核心工具：纯问答只给 web_search + fetch_page（其余走 load_tools）\n    coreTools: selectBenchCoreTools(options.args.prompt),
+    // 跑分不做渐进披露：直接暴露注册表里的全部工具
+    progressiveTools: false,
+    // 跑分直接暴露全部工具（不做渐进披露，避免每题先调 load_tools 浪费一轮）
     maxInputTokens: 100_000,
     keepRecentMessages: 16,
     systemPrompt: (context) => {
