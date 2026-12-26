@@ -127,11 +127,14 @@ test("答案格式：先给结论 + 完整性要求", () => {
   assert.match(text, /不要因为某一项不确定就把整份结论写成「无法确认」/);
 });
 
-test("提示词：换路总纲、工具用法、编号 1–20 不重复", () => {
+test("提示词：换路总纲、工具用法、工作流程编号 1–20 不重复（另含爬取任务小节）", () => {
   const text = prompt();
   assert.match(text, /查不到时怎么换路/);
   assert.match(text, /工具怎么选/);
-  const section = text.slice(text.indexOf("## 工作流程"), text.indexOf("## 人物属性类任务"));
+  const flowEnd = Math.min(
+    ...["## 批量爬取任务", "## 人物属性类任务"].map((m) => text.indexOf(m)).filter((i) => i >= 0),
+  );
+  const section = text.slice(text.indexOf("## 工作流程"), flowEnd);
   const numbers = [...section.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
   assert.deepEqual(numbers, Array.from({ length: 20 }, (_, i) => i + 1), "编号应从 1 到 20 连续不重复");
 });
@@ -140,4 +143,14 @@ test("不确定时也要给最可能结论（不再只说未能确认）", () =>
   const text = prompt();
   assert.match(text, /先给出最可能的结论/);
   assert.match(text, /不要只回「未能确认」/);
+});
+
+test("提示词有爬取任务小节：crawl_site/crawl_status 流程", () => {
+  const text = prompt();
+  assert.match(text, /## 批量爬取任务/);
+  assert.match(text, /crawl_site/);
+  assert.match(text, /crawl_status/);
+  assert.match(text, /refresh: true/);
+  assert.match(text, /fields/);
+  assert.match(text, /自动化调研与爬取 agent/);
 });

@@ -37,12 +37,12 @@ test("默认不暴露 image_search / web_fetch / list_dir，但仍可按需开�
   }
 });
 
-test("预算与门禁与 bench 一致", () => {
+test("预算与 bench 一致；门禁/交付物按交互口径（跑分在 bench/run.ts 显式覆盖）", () => {
   assert.equal(CRAWLER_PROFILE.maxInputTokens, 100_000);
   assert.equal(CRAWLER_PROFILE.keepRecentMessages, 16);
   assert.equal(CRAWLER_PROFILE.maxTurns, 24);
   assert.equal(CRAWLER_PROFILE.searchBudget, 24);
-  assert.equal(CRAWLER_PROFILE.toolFreeGuard, true);
-  assert.equal(CRAWLER_PROFILE.rejectGiveUp, true);
-  assert.equal(CRAWLER_PROFILE.deliverables, false);
+  assert.equal(CRAWLER_PROFILE.toolFreeGuard, false);
+  assert.equal(CRAWLER_PROFILE.rejectGiveUp, false);
+  assert.equal(CRAWLER_PROFILE.deliverables, true);
 });

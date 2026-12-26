@@ -1,7 +1,7 @@
 /**
  * core/crawler-profile.ts —— 爬虫/评测口径的统一默认值。
  *
- * 本地交互（Geass）和跑分（bench）应当用同一套工具面、预算与门禁：
+ * 本地交互（Geass）和跑分（bench）共用同一套工具面与预算；
  * 本地跑出来的过程，就是跑分的预演；两者的差异只应该留在终端渲染与多轮包装上。
  */
 import { ToolRegistry, type ToolRegistryOptions } from "./tools/registry";
@@ -27,18 +27,18 @@ export const CRAWLER_PROFILE = {
   maxTurns: 24,
   /** 检索类工具总预算。 */
   searchBudget: 24,
-  /** 零工具事实答案打回。 */
-  toolFreeGuard: true,
-  /** 不接受「没找到」式收尾。 */
-  rejectGiveUp: true,
-  /** 标准口径不做交付物校验（文件/链接/图片）。 */
-  deliverables: false,
+  /** 零工具事实答案打回（跑分口径；交互/爬取不发）。 */
+  toolFreeGuard: false,
+  /** 不接受「没找到」式收尾（跑分口径；交互/爬取不发）。 */
+  rejectGiveUp: false,
+  /** 交互口径：要求落盘的交付物要真落盘（跑分在 bench/run.ts 里显式关闭）。 */
+  deliverables: true,
   /** 渐进式披露：先只暴露核心工具，其余通过 load_tools 按需启用。 */
   progressiveTools: true,
 } as const;
 
 /** 渐进式披露的第一层：一开始就暴露的核心工具。 */
-export const CORE_TOOLS = ["web_search", "fetch_page", "read_file", "write_file"] as const;
+export const CORE_TOOLS = ["web_search", "fetch_page", "crawl_site", "crawl_status", "read_file", "write_file"] as const;
 
 /**
  * 爬虫口径的默认工具面：搜索、抓正文、抽链接、读写文件。

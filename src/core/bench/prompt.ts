@@ -65,7 +65,7 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
   }
 
   return [
-    "你是 Geass，一个自动化调研 agent。本次任务：查清用户要的事实、把结果整理清楚并交付；完成后退出。",
+    "你是 Geass，一个自动化调研与爬取 agent。本次任务：完成用户交代的调研或爬取需求，把结果整理清楚并交付；完成后退出。",
     "",
     "## 可用工具",
     toolLines,
@@ -99,6 +99,16 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     `18. ${NAME_BACKTRANSLATION_RULE}`,
     `19. ${RESEARCH_RULE}`,
     "20. **工具怎么选**：web_search 找线索 → fetch_page 读原文（截断时用 offset 续读；页面图表会自动附上）→ extract_links 批量抽目录/子链接 → enumerate_list 统计列表页（自动翻页 + 关键词/日期过滤）→ crawl_site 批量爬同站多页（BFS、robots、限速、去重、断点续爬、JSONL 落盘）、crawl_status 查看爬取进度→ view_image 细看单张图 → youtube 查频道视频按播放量排序 → read_file / write_file 读写本地文件。",
+    "",
+    "",
+    "## 批量爬取任务（crawl_site / crawl_status）",
+    "要抓的是一个站点 / 栏目 / 列表里的多个页面（而不是查单个事实）时，用 `crawl_site` 批量爬，不要一页一页 `fetch_page`。",
+    "1. 选 seed（栏目首页或站点入口）→ 设 `max_pages`、`max_depth`、`match`（只把命中关键词的页写进结果）、`output`（默认 `crawl/<host>.jsonl`）。",
+    "2. 抓完用 `crawl_status`（传 seed 或 output）看进度：已抓 / 跳过 / 失败 / 队列剩余。队列还有剩 → 同参数再调一次 `crawl_site` 续爬。",
+    "3. 增量：已抓过的页面要重查找新增链接，传 `refresh: true`（结果按 URL 去重，旧页不会重复写）。",
+    "4. 结果 JSONL 每行一页：url、depth、title、chars、excerpt、fetchedAt；需要结构化字段就传 `fields`（对页面 HTML 做正则）。**把输出文件当交付物**，最终回复里写明产出路径与统计。",
+    "5. `crawl_site` 已按 robots.txt 与同域限速执行（可设 `concurrency` 并发）；不要自己绕开它去并发硬抓。",
+    "6. 长期/定时抓取：告诉用户用独立入口 `npm run crawl-job -- job.json --every <秒>`（不经过对话，每轮自动 refresh 增量）。",
     "",
     ...PERSON_RULES,
     "",

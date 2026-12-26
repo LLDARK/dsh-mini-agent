@@ -2,7 +2,7 @@
 
 ![Geass logo](assets/geass-logo.png)
 
-对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天与**平台跑分**（Harness Bench 无头入口）。命令行里这个 agent 叫 **Geass**（英文名）。
+对 DeepSeek Harness（`dsh`）核心运行机制的一份最小实现：把**模型 + 工具 + 会话 + 循环**跑到能真实完成联网检索任务，并支持命令行聊天、**持久爬取任务**（crawl_site / crawl-job）与**平台跑分**（Harness Bench 无头入口）。命令行里这个 agent 叫 **Geass**（英文名）。
 
 ## 用 Geass 启动
 
@@ -17,6 +17,44 @@ Geass --help                   # 帮助
 
 `Geass.cmd` 是启动器：自动查找 Node（`DSH_NODE` → PATH → 常见安装位置）、进入项目目录、调用 `tsx src/cli.ts`。把 PATH 里的 `Geass.cmd` 指向它可以全局使用。环境变量前缀仍保留 `KUN_`（历史兼容），只影响配置名，不影响命令名。
 
+## 爬虫能力（持久爬取任务）
+
+Geass 的默认口径是一个**调研 + 爬取 agent**：单页深读用 `fetch_page`，批量抓取用 `crawl_site`。
+
+### crawl_site —— 带任务状态的站点爬取
+
+- BFS 队列：`max_pages`（默认 10，上限 100）、`max_depth`（默认 2）
+- 范围：默认只跟种子同域，可用 `allow_hosts` 放宽
+- 遵守 robots.txt（`*` 通配、最长匹配、Allow 优先）
+- 同域限速：`rate_limit_ms`（默认 800ms），并发下也保证最小间隔
+- 并发：`concurrency`（默认 1，上限 4）
+- 结果：JSONL 追加落盘到 `output`（默认 `crawl/<host>.jsonl`），一行一页：
+  `url` / `depth` / `title` / `chars` / `excerpt` / `fetchedAt`；`fields` 可对页面 HTML 做正则抽字段
+- 检查点：同路径 `.state.json`（visited / pending / depths / 计数）→ 再次调用同参数**从断点续爬**；
+  `refresh: true` 重查已访问页找新增链接（增量），按 URL 去重
+- `crawl_status`：只读检查点查看进度（已抓 / 跳过 / 失败 / 队列剩余）
+
+```json
+{ "seed": "https://example.com/news/", "max_pages": 20, "max_depth": 2,
+  "match": "招聘", "output": "crawl/news.jsonl",
+  "fields": { "date": { "pattern": "<span class=\\"date\\">([^<]+)</span>" } } }
+```
+
+### crawl-job —— 独立入口（不经过对话 / 不调模型）
+
+```powershell
+npm run crawl -- job.json              # 开始 / 续爬
+npm run crawl -- job.json --status     # 只看进度
+npm run crawl -- job.json --refresh    # 增量：重查已访问页找新增链接
+npm run crawl -- job.json --every 60   # 每 60 秒一轮（refresh + 续爬），Ctrl+C 停
+```
+
+### 渐进式披露（load_tools）
+
+工具分两层：默认只暴露核心工具（`web_search`、`fetch_page`、`crawl_site`、`crawl_status`、`read_file`、`write_file`）；
+其余（`extract_links`、`enumerate_list`、`view_image`、`youtube`、`render_page`）调用 `load_tools` 列出后按需启用。
+`load_tools` 不传参数 → 列出全部工具与用途；传 `names` → 启用，下一轮起可用。
+每个请求的 `tools` 与系统提示词的工具清单都只含已启用的工具。
 ## 已实现的能力
 
 | 能力 | 对应模块 |
@@ -24,10 +62,13 @@ Geass --help                   # 帮助
 | Agent 主循环：模型发起工具调用 → 执行 → 结果回灌 → 收尾 | `src/core/agent-loop/index.ts` |
 | 只追加事件流（会话落盘、回放、压缩、分叉、修复悬空调用） | `src/core/session/` |
 | 工具注册表：schema 生成、参数校验、异常兜底 | `src/core/tools/registry.ts` |
-| **web_search**：多后端联网搜索（bing / deepseek / tavily / fusion） | `src/core/tools/web-search.ts` |
+| **web_search**：多后端联网搜索（bing / so(360) / serper / tavily / deepseek / fusion；指定后端失败自动用其它后端兜底） | `src/core/tools/web-search.ts` |
 | **image_search**：图片 / GIF 动图直链搜索（要表情包、动图链接时用） | `src/core/tools/image-search.ts` |
 | **web_fetch**：DeepSeek 官方 Fetch API，抓取网页转 Markdown | `src/core/tools/web-fetch.ts` |
-| **fetch_page**：自带抓取器（HTML → 正文 + 图片直链），不依赖任何 key | `src/core/tools/fetch-page.ts` |
+| **fetch_page**：自带抓取器（HTML → 正文 + 图片直链；`offset` 分段续读；页面主要图片自动附上给模型；PDF/文档抽取） | `src/core/tools/fetch-page.ts` |
+| **crawl_site**：持久爬取任务（BFS / robots / 限速 / 并发 / 去重 / 检查点 / 续爬 / refresh 增量 / fields） | `src/core/tools/crawl-site.ts` |
+| **crawl_status**：只读检查点，查看爬取进度 | `src/core/tools/crawl-site.ts` |
+| **渐进式披露**：`load_tools` 按需启用进阶工具 | `src/core/agent-loop/index.ts` |
 | fetch_page / read_file / write_file / list_dir（带工作区沙箱） | `src/core/tools/` |
 | **Harness Bench 无头入口**：`--baseurl/--key/prompt`、`<hb_result>`、轨迹 jsonl、产物提交 | `src/bench.ts` + `src/core/bench/` |
 | 插件式装配：`createAgent()` 门面替换 provider 即可换模型 | `src/core/agent/index.ts` |
@@ -41,6 +82,8 @@ Geass --help                   # 帮助
 |---|---|---|
 | `bing` | Bing 搜索，优先 RSS 输出（结构化、快），失败退回结果页抓取 | 无（免费兜底） |
 | `deepseek` | DeepSeek 官方 Search API | `DEEPSEEK_TOOLS_API_KEY` |
+| `serper` | Google Serper API | `SERPER_API_KEY` |
+| `so` | 360 搜索（HTML 结果页） | 无（免费兜底） |
 | `tavily` | Tavily Search API | `TAVILY_API_KEY` |
 | `fusion` | 并发调用所有可用后端，按 URL 去重合并 | 自动跳过没 key 的后端 |
 
@@ -158,7 +201,7 @@ npm test                 # 单测（含 bench 协议层）
 | 别被硬超时杀掉 | 主循环内 `deadlineAt` + 截止前强制「不许用工具」的一轮收尾 | 进程被 kill 就一条轨迹都交不上，等于 0 分 |
 | 每轮都知情 | 系统提示词动态写入剩余秒数与已用检索次数 | 模型会无意识地把时间烧在「再搜一次」上 |
 | 答案能比对 | 首行就是结论，最多两句补充；自动剥掉「答案：」、思考块、代码围栏 | `accuracy@1` 只看答案本身 |
-| 少花 token | 只注册 5 个工具、检索结果按 1200 字截断、历史只保留 16 条 | 同分比 `total_tokens` |
+| 少花 token | 渐进式披露（初始核心 6 工具 + `load_tools`）、检索结果按 1200 字截断、历史只保留 16 条 | 同分比 `total_tokens` |
 | 少花时间 | Bing 优先走 RSS（一次请求拿结构化结果）、单后端 12 秒超时 | 同分比 `duration_ms` |
 | 不靠单一检索源 | `fusion` 同时跑 bing / deepseek / tavily，去重合并 | 单源被限流时有兜底 |
 | 轨迹必须合法 | 事件流 → 轨迹是一次显式投影，写盘前自检 seq/turn/time | 轨迹不合法该题直接判 `output_error` |
@@ -175,8 +218,9 @@ npm install
 cp .env.example .env                       # 填入自己的 DEEPSEEK_API_KEY
 npm run typecheck                          # 类型检查
 npm test                                   # 单测
-npm run crawl -- --task "搜索 DeepSeek 最新消息并总结"   # 单次任务
+npm run chat -- --task "搜索 DeepSeek 最新消息并总结"   # 单次对话任务
 npm run demo                               # 交互式命令行聊天
+npm run crawl -- job.json                  # 爬取任务（独立入口，不调模型）
 ```
 
 演示时也可以直接：
@@ -194,13 +238,14 @@ src/
     env.ts                   .env 加载器
     llm/                     DeepSeek 客户端（含模型名回退）+ 测试用脚本化模型
     session/                 事件流、投影、压缩、修复、分叉
-    tools/                   工具注册 + web_search / image_search / web_fetch / fetch_page / 文件工具
+    tools/                   工具注册 + web_search / image_search / web_fetch / fetch_page / crawl_site / crawl_status / 文件工具
     scope/                   工作区路径沙箱
     system-prompt/           运行期系统提示词
     agent-loop/              主循环（核心）
     agent/                   门面
     bench/                   跑分协议层：参数、轨迹、结果块、产物、提示词、编排
-  cli.ts                     命令行入口
+  cli.ts                     命令行入口（聊天 / 单次任务）
+  crawl-cli.ts               独立爬取任务入口（npm run crawl -- job.json）
   bench.ts                   跑分无头入口（dsh）
 tools/DshLauncher.cs         dsh.exe 的源码（原生参数转发）
 scripts/                     打包、编译启动器、端到端自测、假模型服务
@@ -215,8 +260,8 @@ tests/                       单测
 - **工具失败不掀桌**：`ToolRegistry.execute` 把异常收敛成 `ok:false` 的结果，模型能看到原因并改变策略。
 - **联网工具与模型解耦**：Search/Fetch 以普通 Tool 实现，agent loop 不感知具体 API；换 provider 或换搜索引擎只改对应文件。
 - **不信任模型自律**：同参重复调用由 `LoopGuard` 熔断（允许重试一次，第三次才算打转），轮数与时间双重兜底。
-- **两种模式两套提示词**：交互模式讲「交付物」，跑分模式讲「答对」——同一份提示词同时干这两件事只会两头不讨好。
-- **预算宁宽勿窄**（交互模式）：默认 40 轮 / 200k 输入 token / 20 次检索，因为「查一半被截断」比「请求贵一点」更伤体验。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS`、`KUN_TOOL_TIMEOUT_MS` 覆盖，无需改代码。
+- **两种模式共用同一份主体提示词**（`buildBenchPrompt`）：工作流程、取证规则、交付格式都同源；交互入口只追加「交互模式补充」（文件 / 链接 / 图片的交付细节），并默认开 `deliverables`、关掉答题闸门（`toolFreeGuard` / `rejectGiveUp`，跑分在 `bench/run.ts` 里显式打开）。
+- **预算**：默认 24 轮 / 100k 输入 token / 24 次检索（`CRAWLER_PROFILE`，交互与跑分共用）。可用 `KUN_MAX_TURNS`、`KUN_MAX_INPUT_TOKENS`、`KUN_SEARCH_BUDGET`、`KUN_KEEP_RECENT`、`KUN_FOLD_CHARS`、`KUN_TIMEOUT_MS`、`KUN_TOOL_TIMEOUT_MS` 覆盖，无需改代码。
 - **思考只给要点**：推理模型对简单问题也会写一长段自我检查，所以 `foldThought()` 只展示前 3 句 + 最后 1 句；`KUN_HIDE_THOUGHT=1` 可完全关掉思考块。完整推理仍留在会话事件流里，可回查。
 
 ## 安全
