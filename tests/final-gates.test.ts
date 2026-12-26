@@ -42,3 +42,10 @@ test("自己写着「仅凭/推测/未核实」的答案会被打回一次", asy
   assert.equal(result.reason, "completed");
   assert.equal(result.text, "X");
 });
+test("枚举题：只给两条清单会被打回，要求先列候选全集", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "enum-gate-"));
+  const loop = makeLoop(workspace, [say("- Zidovudine\n- Lamivudine"), say("- Zidovudine\n- Lamivudine\n- Abacavir")]);
+  const result = await loop.run("List all NRTI drugs that are FDA approved and contain a carbonyl group.");
+  assert.equal(result.reason, "completed");
+  assert.match(String(result.text), /Abacavir/, "应以补全后的清单为准");
+});

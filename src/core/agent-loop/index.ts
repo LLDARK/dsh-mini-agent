@@ -258,6 +258,8 @@ export class AgentLoop {
     let tableGateSent = false;
     /** 答案自认「仅凭/推测/未核实」的裸猜，只打回一次。 */
     let guessGateSent = false;
+    /** 枚举题（所有/全部/有哪些）清单过短，只打回一次。 */
+    let enumerationNudgeSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -485,6 +487,23 @@ export class AgentLoop {
                   "如果确实查不到，就只给最可能的答案本身，不要写猜测过程。",
               });
               this.log("[loop] 答案自认未核实/推测，已要求再查一次");
+              turn -= 1;
+              continue;
+            }
+          }
+          // 枚举题闸门：题目要「所有 / 全部 / 有哪些」但清单太短 → 打回一次，
+          // 要求先列权威全集、逐条打勾再输出（E7 只列了 2 个 NRTI）。
+          if (!enumerationNudgeSent && isEnumerationGoal(goal) && reply.text.trim().length > 0) {
+            if (!tableHoleStats(reply.text) && countListItems(reply.text) < 3) {
+              enumerationNudgeSent = true;
+              this.session.append({
+                type: "user.message",
+                text:
+                  "（系统收尾核验，不是用户发言）题目要的是「所有 / 全部 / 有哪些」这类枚举结果，你现在的清单只有很少几条。" +
+                  "请先在推理中找权威全集（名录/榜单/资格清单），把候选逐条编号列全，再逐条核验题目条件（✓/✗），最后只输出通过条件的。" +
+                  "可配合 enumerate_list / crawl_site 翻完整列表。",
+              });
+              this.log("[loop] 枚举题清单过短，已要求先列候选全集");
               turn -= 1;
               continue;
             }
@@ -1548,4 +1567,16 @@ function tableHoleStats(text: string): { cells: number; missing: number } | null
     }
   }
   return cells > 0 ? { cells, missing } : null;
+}
+
+/** 题目是否在要「所有 / 全部 / 哪些」类型的枚举答案。 */
+function isEnumerationGoal(goal: string): boolean {
+  return /(list\s+all|list\s+every|all\s+(?:of\s+)?the\b|\ball\b|\bwhich\b.{0,30}\b(?:are|were|have|has|contain|contained|satisfy|allow|prohibit)\b|所有|全部|有哪些|列举|逐一|列出)/i.test(
+    goal,
+  );
+}
+
+/** 回答里有多少行是列表项（- / * / 1. / 1、 / 1)）。 */
+function countListItems(text: string): number {
+  return text.split(/\r?\n/).filter((line) => /^\s*(?:[-*•]|\d+[.)、]|\[\d+\])/.test(line)).length;
 }

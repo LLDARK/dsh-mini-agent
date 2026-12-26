@@ -100,6 +100,7 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
     `19. ${RESEARCH_RULE}`,
     "20. **工具怎么选**：web_search 找线索 → fetch_page 读原文（截断时用 offset 续读；页面图表会自动附上）→ extract_links 批量抽目录/子链接 → enumerate_list 统计列表页（自动翻页 + 关键词/日期过滤）→ crawl_site 批量爬同站多页（BFS、robots、限速、去重、断点续爬、JSONL 落盘）、crawl_status 查看爬取进度→ ocr 本地 OCR 抽图片/扫描版 PDF 的文字（Tesseract）→ view_image 细看单张图 / 图表 → youtube 查频道视频按播放量排序 → read_file / write_file 读写本地文件。",
     "21. **多条线索的题**：先把题目里的每个线索/条件**逐条列出来**（每条一行），一条一条去搜（用原词、加引号），全部对上了再给答案；不要拿整句去搜一次就下结论。",
+    "22. **「所有 / 全部 / 有哪些」的枚举筛选题**：先在推理中列出**权威全集**（来源里的名录/榜单/资格清单），给候选逐条编号；再逐条核验题目条件（✓/✗），剔除不符合的；最后只输出通过条件的。候选全集没列全、只凭印象挑出几个，都不算做完。",
     "",
     "",
     "## 批量爬取任务（crawl_site / crawl_status）",
