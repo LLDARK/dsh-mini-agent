@@ -35,8 +35,11 @@ export function selectBenchCoreTools(prompt: string): string[] {
 
   if (/youtube/i.test(prompt)) wanted.add("youtube");
   // 题面带图片附件（markdown 图片语法）→ 加 ocr（多模态 view_image 仍可 load_tools 启用）
-  if (/!\[[^\]]*\]\(https?:\/\//.test(prompt)) wanted.add("ocr");
+  if (/!\[[^\]]*\]\(https?:\/\//.test(prompt)) {
+    wanted.add("ocr");
+    wanted.add("view_image"); // 图片题一开始就给，免得先 load_tools 白花一轮
+  }
 
   // youtube 不在 CORE_TOOLS 里，但题面提到它时可以一开始就暴露
-  return [...CORE_TOOLS, "youtube", "ocr"].filter((name) => wanted.has(name));
+  return [...CORE_TOOLS, "youtube", "ocr", "view_image"].filter((name) => wanted.has(name));
 }
