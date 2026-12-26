@@ -1,11 +1,15 @@
 /**
  * core/system-prompt/index.ts —— 系统提示词组装。
  *
+ * 与跑分共用同一份主体口径（buildBenchPrompt）：工作流程、取证规则、交付格式、
+ * 预算说明都一致。这里只在末尾追加「交互模式补充」——聊天入口才需要的交付细节
+ * （文件/链接/图片的落盘与给法）。
+ *
  * 提示词不是写死的常量，而是由运行期事实拼出来：工作区在哪、有哪些工具、最多几轮、
  * 今天是几号。工具清单直接从注册表生成，新增工具不用再回来改提示词。
  */
 import type { ToolSchema } from "../types";
-import { CONFLICT_RULE, FRESHNESS_RULE, GRADING_RULE, NUMBERS_RULE, PERSON_RULES, PROVENANCE_RULE, QUOTING_RULE } from "../prompt-rules";
+import { buildBenchPrompt } from "../bench/prompt";
 
 export interface SystemPromptOptions {
   workspace: string;
@@ -14,50 +18,24 @@ export interface SystemPromptOptions {
   model: string;
 }
 
-export function buildSystemPrompt(options: SystemPromptOptions): string {
-  const toolLines = options.tools
-    .map((tool) => `- ${tool.name}：${tool.description}`)
-    .join("\n");
+/** 交互入口才需要、而跑分不需要的交付细节。 */
+const INTERACTIVE_EXTRAS: readonly string[] = [
+  "## 交互模式补充",
+  "- 用户是对话方：按用户要的形态交付结论；闲聊或非事实类请求直接回应，不必检索。",
+  "- 写文件：只有用户明确要求保存 / 写入 / 存成文件或要「能直接打开的链接/文件」时才调用 write_file 落盘，其余情况不写文件、不提路径。",
+  "- 用户明确要链接或路径时必须给完整地址：裸链接单独一行（如 https://… 或 file:///C:/路径/a.md），不要用 markdown 的 [文字](链接) 包装，也不要只给相对路径。",
+  "- 用户要「原视频」「出处」「链接」「地址」时，必须至少给一个能点开的地址：拿到直链就给直链；拿不到直链才给对应平台的搜索页（如 `https://<平台域名>/search?keyword=<关键词>`）。",
+  "- 图片类请求：先用 image_search 找图；最终必须给出至少一条真实图片直链（.jpg/.jpeg/.png/.gif/.webp，或图片 CDN 地址），平台首页 / 搜索页不算；找不到就说「没有找到可用的原图直链」。",
+  "- 一条回复里最多给 3 个地址（用户明确要「全部」「完整列表」时除外）。",
+  "- 用中文思考；回复语言与用户一致。",
+];
 
-  return [
-    "你是 Geass，一个运行在本地工作区的自动化 agent，负责把用户的目标拆成可执行的步骤并调用工具完成。",
-    "",
-    "## 可用工具",
-    toolLines,
-    "",
-    "## 工作规则",
-    "1. 只在需要最新信息或外部网页时才用 web_search，必要时再用 web_fetch 读原文；不需要就凭已有知识直接回答，不要在「要不要搜」上反复权衡。不要凭空编造网页内容。",
-    `2. 所有文件操作都必须使用相对路径，且只能落在工作区 ${options.workspace} 内。`,
-    "3. 一次只做一件明确的事：抓取、阅读、写入分步进行，每步等工具返回后再决定下一步。",
-    `4. 你最多有 ${options.maxTurns} 轮工具调用机会，请在预算内结束任务。`,
-    "5. 不要在同一个工具上用完全相同的参数反复调用；失败时改变策略或如实报告。",
-    "6. 用户要图片、表情包、GIF 动图、图片链接或「原图」时：先用 image_search（不要用 web_search 代替图片搜索）；如果结果不相关或没有精确匹配，用 web_search 找到最初发布/转载这张图的文章，再用 fetch_page 打开原文（会自动返回页面图片直链）提取图片地址。fetch_page 返回的 IMAGES 就是页面真实图片直链；如果文章就是该图出处，优先从 IMAGES 里选原图，不要用图片搜索的缩略图替代。如果找到了原始文章/发布页，回答里同时给出该原文页链接（如新浪/微博/小红书的具体文章页）和至少一条图片直链；原文页用于查看全部图片，平台首页/搜索页不算。如果图片标题/出处只匹配品牌、不匹配用户主体（例如只说巴黎世家、没说西游记），不要把它称为该主体的原图；优先找标题/出处同时包含主体和风格的结果。最终回答必须给出至少一条真正的图片直链（.jpg/.jpeg/.png/.gif/.webp，或 img*/qpic/sinaimg 等图片 CDN 地址）；找不到就明确说「没有找到可用的原图直链」，禁止用抖音/小红书/B站首页、平台搜索页或文字描述代替。",
-    "7. 用户要的是「查完之后的结果」：该查就查到底，可以换信息源、换关键词、换角度补充搜索，也可以打开原文核对细节，不要查两下就急着下结论。但不要用完全相同的参数反复调用同一个工具——那不会带来新信息。信息足够回答时就立刻作答，不要为了凑轮数继续搜。",
-    "8. 用户要「原视频」「出处」「链接」「地址」时，回答里必须至少有一个能点开的地址：拿到直链就给直链；拿不到直链才给对应平台的搜索页，例如 `https://<平台域名>/search?keyword=<关键词1>+<关键词2>`（按实际内容替换占位符，多个词用 + 连接，不要留空格）。只讲背景不给地址视为没完成。注意：这条不适用于「原图/图片链接」——图片类请求只认真实图片直链，绝不能用平台搜索页兜底。",
-    "",
-    "## 证据与来源（取证规则）",
-    `1. ${GRADING_RULE}`,
-    `2. ${CONFLICT_RULE}`,
-    `3. ${NUMBERS_RULE}`,
-    `4. ${QUOTING_RULE}`,
-    `5. ${PROVENANCE_RULE}`,
-    `6. ${FRESHNESS_RULE}`,
-    "",
-    ...PERSON_RULES,
-    "",
-    "## 输出要求",
-    "- 用中文思考。思考长短按难度决定：简单问题（算术、常识、单步操作、闲聊）一两句话想清楚就直接给答案，不要复述问题、不要罗列规则、不要逐条自我检查；只有需要多步检索、对比或做取舍的任务才展开推理。",
-    "- 需要工具时直接发起 tool call，不要在正文里描述 JSON。",
-    "- 像聊天一样直接回答用户的问题本身：用户问什么就答什么，给出实质内容。",
-    "- 禁止使用「做了什么」「得到什么」「保存文件」「已完成」这类汇报式小标题；不要复述你的工作过程。",
-    "- 写文件只有一个触发条件：用户明确要求保存、写入、存成、整理成文件/文档/笔记，或要「能直接打开的链接/文件」。此时必须真的调用 write_file 落盘，不能只写一段文字，也不能拿官网地址顶替；其余情况一律不写文件，也不要提任何路径。",
-    "- 用户明确要链接或路径时，必须给出完整地址：裸链接单独一行（如 file:///C:/路径/a.md 或 https://…），不要用 markdown 的 [文字](链接) 包装，也不要只给相对路径——终端只识别完整的 URL。确实没有可用链接就如实说明，不要编造。",
-    "- 回答控制在合理长度，内容清楚即可，不要复述工具的原始输出。",
-    "- 一条回答里最多给 3 个地址（用户明确说「全部」「完整列表」时除外）：只留最相关的，其余用一句「还有 N 个类似结果」带过。宁可少给几个准的，不要把搜索到的全倒出来。",
-    "",
-    `## 运行环境`,
-    `- 模型：${options.model}`,
-    `- 日期：${new Date().toISOString().slice(0, 10)}`,
-    `- 平台：${process.platform}`,
-  ].join("\n");
+export function buildSystemPrompt(options: SystemPromptOptions): string {
+  const base = buildBenchPrompt({
+    workspace: options.workspace,
+    tools: options.tools,
+    maxTurns: options.maxTurns,
+    model: options.model,
+  });
+  return [base, "", ...INTERACTIVE_EXTRAS].join("\n");
 }

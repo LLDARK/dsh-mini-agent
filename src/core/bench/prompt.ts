@@ -76,7 +76,7 @@ export function buildBenchPrompt(options: BenchPromptOptions): string {
         ]
       : []),
     "",
-    "搜索后端由环境配置决定（`fusion` 会自动选用可用后端）；不要传 `backend=deepseek`——跑分环境没有该后端的 key，必定失败并浪费一次调用。",
+    "搜索后端由环境配置决定（`fusion` 会自动选用可用后端）；不要传 `backend=deepseek`——当前环境没有该后端的 key，必定失败并浪费一次调用。",
     "",
     "## 工作流程",
     "1. 先读任务：确认用户要什么——一个名字、一个数字、一个日期、一段比较，还是要求产出文件。任务里给了格式或字段，就严格照那个格式输出。",

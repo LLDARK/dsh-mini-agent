@@ -25,11 +25,16 @@ test("两种模式的提示词都包含同一套取证规则", () => {
 });
 
 test("默认轮数为 20", () => {
-  assert.match(interactive(), /最多有 20 轮/);
+  assert.match(interactive(), /最多 20 轮/);
   assert.match(bench(), /最多 20 轮/);
 });
 
-test("跑分模式仍保留答案格式约束，交互模式不加", () => {
-  assert.match(bench(), /可以详细、可以附来源链接/);
-  assert.doesNotMatch(interactive(), /可以详细、可以附来源链接/);
+test("两种模式共用同一套工作流程与交付格式（交互模式只多「交互模式补充」）", () => {
+  for (const text of [bench(), interactive()]) {
+    assert.match(text, /## 工作流程/);
+    assert.match(text, /## 交付格式/);
+    assert.match(text, /可以详细、可以附来源链接/);
+  }
+  assert.match(interactive(), /## 交互模式补充/);
+  assert.doesNotMatch(bench(), /## 交互模式补充/);
 });
