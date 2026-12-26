@@ -3,7 +3,7 @@
  *
  * 一次调用做五件事：
  *   1. 用 Runner 给的 baseurl/key 建模型客户端（不碰本地 .env 里的对话配置）；
- *   2. 装配「搜索 + 读页面 + 文件」这套最小工具集，跑 agent 主循环；
+ *   2. 装配 crawler 工具集（bench 口径：11 个工具、无 render_page），跑 agent 主循环；
  *   3. 把会话事件投影成轨迹 jsonl，写到本题工作目录；
  *   4. 收集本次新产生的文件作为产物；
  *   5. 返回 { answer, outputs, trace } —— 由调用方负责打印那个标记块。
@@ -18,10 +18,6 @@ import { DeepSeekProvider } from "../llm/client";
 import { Session } from "../session";
 import { ToolRegistry } from "../tools/registry";
 import { createCrawlerRegistry } from "../crawler-profile";
-import { fetchPageTool } from "../tools/fetch-page";
-import { extractLinksTool } from "../tools/extract-links";
-import { readFileTool, writeFileTool } from "../tools/fs-tools";
-import { webSearchTool } from "../tools/web-search";
 import type { BenchArgs } from "./args";
 import { buildBenchPrompt } from "./prompt";
 import { buildTrace, serializeTrace, validateTrace } from "./trace";
