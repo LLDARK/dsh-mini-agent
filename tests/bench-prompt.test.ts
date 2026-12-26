@@ -113,11 +113,11 @@ test("人名回译要求中文原始来源，禁止从拼音猜字（长安大�
   assert.match(text, /中文写法未确认/);
 });
 
-test("答案可以详细但不要附依据（题目要求出处时才写）", () => {
+test("答案可以详细、可以附来源链接（题目要求出处时必须附）", () => {
   const text = buildBenchPrompt({ workspace: ".", tools: [], maxTurns: 12, model: "m" });
-  assert.match(text, /可以详细，但不要附依据/);
-  assert.match(text, /不要\*\*写「依据是……」|不要\*\*写「依据是/);
-  assert.match(text, /只有题目明确要求给出处、引用或解释时才写/);
+  assert.match(text, /可以详细，可以附来源/);
+  assert.match(text, /题目明确要求给出处时\*\*必须\*\*附/);
+  assert.match(text, /附不附都行/);
 });
 
 test("答案该长就长、该短就短（题目要什么答什么）", () => {

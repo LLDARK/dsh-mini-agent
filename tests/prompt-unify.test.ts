@@ -30,6 +30,6 @@ test("默认轮数为 20", () => {
 });
 
 test("跑分模式仍保留答案格式约束，交互模式不加", () => {
-  assert.match(bench(), /一律不要附链接/);
-  assert.doesNotMatch(interactive(), /一律不要附链接/);
+  assert.match(bench(), /可以详细，可以附来源/);
+  assert.doesNotMatch(interactive(), /可以详细，可以附来源/);
 });
