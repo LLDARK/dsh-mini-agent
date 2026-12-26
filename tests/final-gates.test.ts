@@ -28,7 +28,7 @@ test("表格题：NA 占比过高会打回一次，要求补表", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "table-gate-"));
   const bad = "| 学校 | 院士 |\n|---|---|\n| A | NA |\n| NA | B |\n| C | NA |";
   const good = "| 学校 | 院士 |\n|---|---|\n| A | 张 |\n| B | 李 |\n| C | 王 |";
-  const loop = makeLoop(workspace, [say(bad), say(good)]);
+  const loop = makeLoop(workspace, [say(bad), say(good), say(good)]);
 
   const result = await loop.run("请用 markdown 表格输出，列名依次为：学校、院士。");
   assert.equal(result.reason, "completed");
@@ -44,7 +44,7 @@ test("自己写着「仅凭/推测/未核实」的答案会被打回一次", asy
 });
 test("枚举题：只给两条清单会被打回，要求先列候选全集", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "enum-gate-"));
-  const loop = makeLoop(workspace, [say("- Zidovudine\n- Lamivudine"), say("- Zidovudine\n- Lamivudine\n- Abacavir")]);
+  const loop = makeLoop(workspace, [say("- Zidovudine\n- Lamivudine"), say("- Zidovudine\n- Lamivudine\n- Abacavir"), say("- Zidovudine\n- Lamivudine\n- Abacavir")]);
   const result = await loop.run("List all NRTI drugs that are FDA approved and contain a carbonyl group.");
   assert.equal(result.reason, "completed");
   assert.match(String(result.text), /Abacavir/, "应以补全后的清单为准");
@@ -54,6 +54,7 @@ test("表格形状：列名没按题目要求会被打回", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "table-shape-cols-"));
   const loop = makeLoop(workspace, [
     say("| year | count |\n|---|---|\n| 2008 | 1 |"),
+    say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |"),
     say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |"),
   ]);
   const result = await loop.run("请用 Markdown 表格输出，列名依次为：年份、人数。");
@@ -65,6 +66,7 @@ test("表格形状：2008-2010 年只给了两年会被打回", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "table-shape-rows-"));
   const loop = makeLoop(workspace, [
     say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |\n| 2009 | 2 |"),
+    say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |\n| 2009 | 2 |\n| 2010 | 3 |"),
     say("| 年份 | 人数 |\n|---|---|\n| 2008 | 1 |\n| 2009 | 2 |\n| 2010 | 3 |"),
   ]);
   const result = await loop.run("请整理 2008-2010 年数据，表格中的列名依次为：年份、人数。");
@@ -124,4 +126,45 @@ test("时间保护：剩余不足一轮时闸门跳过（不提前收尾、也�
   assert.equal(result.text, "仅凭推测是 X");
   const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("系统收尾核验"));
   assert.equal(nudges.length, 0, "剩余时间不足 30s 时不应再打回");
+});
+
+test("全量题：没用 enumerate_list / crawl_site 会被打回", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "listtool-gate-"));
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const loop = new AgentLoop({
+    provider: new ScriptedProvider([say("- A\n- B\n- C"), say("- A\n- B\n- C")]),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+    deliverables: false,
+  });
+  const result = await loop.run("List all items that satisfy Alpha and Beta.");
+  assert.equal(result.reason, "completed");
+  const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("enumerate_list"));
+  assert.ok(nudges.length >= 1, "应提示用 enumerate_list / crawl_site");
+});
+
+test("冗长闸门：非表格题答案太长会被打回，要求只给答案", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "verbosity-gate-"));
+  const long = "X。" + "这是一段很长的解释和推理过程，".repeat(20);
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const loop = new AgentLoop({
+    provider: new ScriptedProvider([say(long), say("X")]),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+    deliverables: false,
+  });
+  const result = await loop.run("What is the answer to this factual question?");
+  assert.equal(result.reason, "completed");
+  assert.equal(result.text, "X");
+  const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("太长了"));
+  assert.ok(nudges.length >= 1, "应要求只给答案");
+});
+
+test("fetch_page 单次超时收紧到 15s", async () => {
+  const { fetchPageTool } = await import("../src/core/tools/fetch-page");
+  assert.equal(fetchPageTool.timeoutMs, 15_000);
 });

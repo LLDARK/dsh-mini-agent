@@ -331,6 +331,7 @@ async function downloadImageDataUris(urls: readonly string[], signal?: AbortSign
   return out;
 }
 export const fetchPageTool: Tool = {
+  timeoutMs: 15_000,
   schema: {
     name: "fetch_page",
     description:
@@ -383,7 +384,7 @@ export const fetchPageTool: Tool = {
       .filter((item) => item.length > 0);
     const includeImages = args.include_images !== false;
     // 统一执行层通过 ctx.signal 注入超时/取消；直接调用本工具时再用 20 秒本地兜底。
-    const signal = ctx.signal ?? AbortSignal.timeout(20_000);
+    const signal = ctx.signal ?? AbortSignal.timeout(15_000);
 
     // PDF：硬抓只能得到二进制，直接走抽取
     if (looksLikePdf(url.toString())) {

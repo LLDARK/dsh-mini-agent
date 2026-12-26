@@ -269,6 +269,10 @@ export class AgentLoop {
     let imageGateSent = false;
     /** 多线索/多条件题没逐条核验，只打回一次。 */
     let clueGateSent = false;
+    /** 全量/表格题没用 enumerate_list / crawl_site 翻完整列表，只打回一次。 */
+    let listToolGateSent = false;
+    /** 非表格答案太长（带解释/过程），只打回一次。 */
+    let verbosityGateSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -584,6 +588,41 @@ export class AgentLoop {
               turn -= 1;
               continue;
             }
+          }
+          // 全量 / 表格题闸门：还没用过 enumerate_list / crawl_site → 打回一次，
+          // 要求用列表/批量工具把整张表看完，而不是 web_search/fetch_page 一页页翻。
+          if (
+            canNudge &&
+            !listToolGateSent &&
+            needsFullListTools(goal) &&
+            (counts.get("enumerate_list") ?? 0) === 0 &&
+            (counts.get("crawl_site") ?? 0) === 0
+          ) {
+            listToolGateSent = true;
+            this.session.append({
+              type: "user.message",
+              text:
+                "（系统收尾核验，不是用户发言）这是全量/表格题，但本次你还没用过 enumerate_list 或 crawl_site。" +
+                "别只用 web_search / fetch_page 一页页翻：请用 enumerate_list 翻完整列表（自动翻页 + 关键词/日期过滤），" +
+                "或 crawl_site 批量爬同站多页，把整张表/整个清单抓全再填；fetch_page 可调大 max_chars 或用 offset 续读。",
+            });
+            this.log("[loop] 全量/表格题未用 enumerate_list / crawl_site，已要求翻完整列表");
+            turn -= 1;
+            continue;
+          }
+          // 冗长闸门：非表格题的答案太长（带筛选过程/推理/依据）→ 打回一次，要求只给答案。
+          if (canNudge && !verbosityGateSent && !isTableTaskGoal(goal) && reply.text.trim().length >= 260) {
+            verbosityGateSent = true;
+            this.session.append({
+              type: "user.message",
+              text:
+                `（系统收尾核验，不是用户发言）你的回答有 ${reply.text.trim().length} 字，太长了。` +
+                "题目只要一个结论：请第一行只写答案本身（一个值/一句），删掉筛选过程、推理、依据、说明和复述题目的内容；" +
+                "题目要求的多个字段/限定词可以保留。",
+            });
+            this.log(`[loop] 答案过长（${reply.text.trim().length} 字），已要求只给答案`);
+            turn -= 1;
+            continue;
           }
           const missing = wanted.filter((kind) => !delivered(kind, reply.text, files));
           if (canNudge && missing.length > 0 && !nudged) {
@@ -1732,4 +1771,9 @@ function isMultiClueGoal(goal: string): boolean {
       goal,
     )
   );
+}
+
+/** 是不是全量/表格题：要翻完整列表才能做对。 */
+function needsFullListTools(goal: string): boolean {
+  return isTableTaskGoal(goal) || /(list\s+all|list\s+every|全量|所有|全部|逐一|列出|有哪些)/i.test(goal);
 }

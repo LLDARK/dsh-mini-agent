@@ -244,7 +244,8 @@ test("fetch_page：真实 fetch 接收统一 signal，黑洞响应会在超时�
   const port = typeof address === "object" && address ? address.port : 0;
 
   try {
-    const registry = new ToolRegistry({ defaultTimeoutMs: 60 }).register(fetchPageTool);
+    // fetch_page 有自己的 15s timeoutMs（会覆盖 registry 默认值）；这里用 60ms 的副本来测「统一 signal 超时」
+    const registry = new ToolRegistry({ defaultTimeoutMs: 60 }).register({ ...fetchPageTool, timeoutMs: 60 });
     const started = Date.now();
     const result = await registry.execute(
       "fetch_page",
