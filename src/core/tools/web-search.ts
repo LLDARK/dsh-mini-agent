@@ -263,7 +263,16 @@ async function searchFusion(
   count: number,
   signal: AbortSignal,
 ): Promise<{ hits: SearchHit[]; used: string[]; failed: string[] }> {
-  const names = (Object.keys(BACKENDS) as BackendName[]).filter(backendAvailable);
+  // 可用环境变量 SEARCH_FUSION_EXCLUDE 排除某些后端（如 tavily 额度紧张时）。
+  const excluded = new Set(
+    (process.env.SEARCH_FUSION_EXCLUDE ?? "")
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const names = (Object.keys(BACKENDS) as BackendName[]).filter(
+    (name) => backendAvailable(name) && !excluded.has(name),
+  );
   const settled = await Promise.allSettled(
     names.map((name) => BACKENDS[name](query, count, withTimeout(signal, BACKEND_TIMEOUT_MS))),
   );

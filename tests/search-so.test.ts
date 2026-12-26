@@ -58,3 +58,24 @@ test("指定后端失败时自动用其它后端兜底", async () => {
     delete process.env.SERPER_API_KEY;
   }
 });
+test("fusion 可用 SEARCH_FUSION_EXCLUDE 排除后端（如 tavily 额度紧张）", async () => {
+  const original = globalThis.fetch;
+  process.env.SERPER_API_KEY = "k";
+  process.env.TAVILY_API_KEY = "k2";
+  process.env.SEARCH_FUSION_EXCLUDE = "tavily";
+  let tavilyCalled = false;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("tavily")) tavilyCalled = true;
+    return new Response("down", { status: 500 });
+  }) as typeof fetch;
+  try {
+    await __testing.searchFusion("测试查询", 5, AbortSignal.timeout(5000));
+    assert.equal(tavilyCalled, false, "被排除的后端不应被调用");
+  } finally {
+    globalThis.fetch = original;
+    delete process.env.SERPER_API_KEY;
+    delete process.env.TAVILY_API_KEY;
+    delete process.env.SEARCH_FUSION_EXCLUDE;
+  }
+});
