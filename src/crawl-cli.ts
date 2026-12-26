@@ -23,6 +23,8 @@ import { crawlStatusTool, runCrawl, type CrawlJob } from "./core/tools/crawl-sit
 interface JobFile extends CrawlJob {
   allow_hosts?: string[];
   wait_ms?: number;
+  max_retries?: number;
+  retry_base_ms?: number;
   max_pages?: number;
   max_depth?: number;
   rate_limit_ms?: number;
@@ -53,6 +55,13 @@ export function normalizeJob(raw: JobFile): CrawlJob & { workspace?: string } {
   if (typeof raw.render === "boolean") job.render = raw.render;
   const waitMs = raw.waitMs ?? raw.wait_ms;
   if (typeof waitMs === "number") job.waitMs = waitMs;
+  if (Array.isArray(raw.include)) job.include = raw.include.filter((x): x is string => typeof x === "string");
+  if (Array.isArray(raw.exclude)) job.exclude = raw.exclude.filter((x): x is string => typeof x === "string");
+  if (typeof raw.sitemap === "boolean") job.sitemap = raw.sitemap;
+  const maxRetries = raw.maxRetries ?? raw.max_retries;
+  if (typeof maxRetries === "number") job.maxRetries = maxRetries;
+  const retryBaseMs = raw.retryBaseMs ?? raw.retry_base_ms;
+  if (typeof retryBaseMs === "number") job.retryBaseMs = retryBaseMs;
   if (typeof raw.workspace === "string") job.workspace = raw.workspace;
   return job;
 }

@@ -191,3 +191,104 @@ test("crawl_site：并发抓取 + 自定义字段抽取（fields schema）", asy
     server.close();
   }
 });
+
+test("crawl_site：5xx 重试后成功（max_retries / retry_base_ms）", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-retry-"));
+  let hits = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/robots.txt") { res.writeHead(404); res.end("no"); return; }
+    hits += 1;
+    if (hits === 1) { res.writeHead(500); res.end("boom"); return; }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(page([]));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const summary = await runCrawl(
+      { seed: `http://127.0.0.1:${port}/a`, maxPages: 1, rateLimitMs: 0, maxRetries: 1, retryBaseMs: 5, output: "r.jsonl" },
+      { workspace },
+    );
+    assert.equal(summary.fetched, 1, "重试后应成功");
+    assert.equal(summary.failed, 0);
+    assert.equal(hits, 2, "应重试一次");
+  } finally {
+    server.close();
+  }
+});
+
+test("crawl_site：include / exclude URL 过滤", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-filter-"));
+  const bodies: Record<string, string> = { "/a": page(["/b", "/c", "/d"]), "/b": page([]), "/c": page([]), "/d": page([]) };
+  const server = createServer((req, res) => {
+    const u = req.url ?? "/";
+    if (u === "/robots.txt") { res.writeHead(404); res.end("no"); return; }
+    res.writeHead(u in bodies ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
+    res.end(bodies[u] ?? "no");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const summary = await runCrawl(
+      { seed: `http://127.0.0.1:${port}/a`, include: ["/(b|c)$"], exclude: ["/c$"], maxPages: 10, rateLimitMs: 0, output: "f.jsonl" },
+      { workspace },
+    );
+    const lines = readFileSync(join(workspace, "f.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).url as string);
+    assert.ok(lines.some((u) => u.endsWith("/b")), "include 的 /b 应被抓");
+    assert.ok(!lines.some((u) => u.endsWith("/c")), "exclude 的 /c 不应被抓");
+    assert.ok(!lines.some((u) => u.endsWith("/d")), "不匹配 include 的 /d 不应被抓");
+    assert.equal(summary.fetched, 2);
+  } finally {
+    server.close();
+  }
+});
+
+test("crawl_site：sitemap 发现（sitemap index + urlset）", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-sitemap-"));
+  let base = "";
+  const server = createServer((req, res) => {
+    const u = req.url ?? "/";
+    if (u === "/robots.txt") { res.writeHead(200, { "content-type": "text/plain" }); res.end(`User-agent: *\nSitemap: ${base}/sitemap-index.xml\n`); return; }
+    if (u === "/sitemap-index.xml") { res.writeHead(200, { "content-type": "application/xml" }); res.end(`<sitemapindex><sitemap><loc>${base}/sitemap1.xml</loc></sitemap></sitemapindex>`); return; }
+    if (u === "/sitemap1.xml") { res.writeHead(200, { "content-type": "application/xml" }); res.end(`<urlset><url><loc>${base}/s1</loc></url><url><loc>${base}/s2</loc></url></urlset>`); return; }
+    if (u === "/a" || u === "/s1" || u === "/s2") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(page([]).replace("</body>", `<p>${u}</p></body>`)); return; }
+    res.writeHead(404); res.end("no");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  base = `http://127.0.0.1:${port}`;
+  try {
+    const summary = await runCrawl(
+      { seed: `${base}/a`, sitemap: true, maxPages: 5, maxDepth: 1, rateLimitMs: 0, output: "s.jsonl" },
+      { workspace },
+    );
+    const urls = readFileSync(join(workspace, "s.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).url as string);
+    assert.ok(urls.some((u) => u.endsWith("/s1")));
+    assert.ok(urls.some((u) => u.endsWith("/s2")));
+    assert.equal(summary.fetched, 3);
+  } finally {
+    server.close();
+  }
+});
+
+test("crawl_site：ETag 条件请求 → 304 未变更不再重复写", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-etag-"));
+  const server = createServer((req, res) => {
+    if (req.url === "/robots.txt") { res.writeHead(404); res.end("no"); return; }
+    if (req.headers["if-none-match"] === '"v1"') { res.writeHead(304); res.end(); return; }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", etag: '"v1"' });
+    res.end(page([]));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const job = { seed: `http://127.0.0.1:${port}/a`, maxPages: 2, rateLimitMs: 0, output: "e.jsonl" };
+    const first = await runCrawl(job, { workspace });
+    assert.equal(first.fetched, 1);
+    const second = await runCrawl({ ...job, refresh: true }, { workspace });
+    assert.equal(second.notModified, 1, "应收到 304");
+    assert.equal(second.fetched, 0);
+  } finally {
+    server.close();
+  }
+});

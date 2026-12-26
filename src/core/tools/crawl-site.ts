@@ -45,6 +45,8 @@ export interface CrawlSummary {
   matched: number;
   skipped: number;
   failed: number;
+  /** 条件请求返回 304（内容未变更）的页数 */
+  notModified: number;
   pending: number;
   output: string;
   state: string;
@@ -122,6 +124,58 @@ function hostAllowed(url: URL, allowHosts: string[], seedHost: string): boolean 
   });
 }
 
+/** URL 过滤：include（任一命中）+ exclude（任一命中即排除）；正则优先，失败退化为子串匹配。 */
+function passUrlFilters(value: string, include: string[], exclude: string[]): boolean {
+  const matches = (pattern: string): boolean => {
+    try {
+      return new RegExp(pattern, "i").test(value);
+    } catch {
+      return value.toLowerCase().includes(pattern.toLowerCase());
+    }
+  };
+  if (exclude.some(matches)) return false;
+  if (include.length > 0 && !include.some(matches)) return false;
+  return true;
+}
+
+/** 从 sitemap.xml（支持 sitemap index 嵌套）收集 URL，最多 200 条 / 5 个 sitemap 文件。 */
+async function loadSitemapUrls(
+  origin: string,
+  sitemapUrls: string[],
+  signal?: AbortSignal,
+  limit = 200,
+): Promise<string[]> {
+  const boundaries = new Set<string>([`${origin}/sitemap.xml`, ...sitemapUrls]);
+  const queue = [...boundaries];
+  const fetched = new Set<string>();
+  const urls: string[] = [];
+  while (queue.length > 0 && fetched.size < 5 && urls.length < limit) {
+    const next = queue.shift()!;
+    if (fetched.has(next)) continue;
+    fetched.add(next);
+    try {
+      const response = await fetch(next, {
+        headers: { "user-agent": UA },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+      });
+      if (!response.ok) continue;
+      const body = await response.text();
+      const isIndex = /<sitemapindex/i.test(body);
+      for (const match of body.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)) {
+        const loc = (match[1] ?? "").trim();
+        if (!loc) continue;
+        if (isIndex) {
+          if (queue.length + fetched.size < 5) queue.push(loc);
+        } else if (urls.length < limit) {
+          urls.push(loc);
+        }
+      }
+    } catch {
+      // sitemap 拉不到不影响主流程
+    }
+  }
+  return urls;
+}
 function isLoopback(url: URL): boolean {
   return ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
 }
@@ -153,17 +207,51 @@ function extractLinks(html: string, baseUrl: string): string[] {
 
 const sleep = (ms: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms));
 
-async function loadRobots(origin: string, signal?: AbortSignal): Promise<string> {
+interface RobotsFetchResult {
+  text: string;
+  status: number;
+  /** robots.txt 5xx / 429 / 网络错误 → 保守视为禁止抓取（Crawlee 同口径） */
+  disallowAll: boolean;
+}
+
+async function loadRobots(origin: string, signal?: AbortSignal): Promise<RobotsFetchResult> {
   try {
     const response = await fetch(`${origin}/robots.txt`, {
       headers: { "user-agent": UA },
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
     });
-    if (!response.ok) return "";
-    return await response.text();
+    if (response.status === 404) return { text: "", status: 404, disallowAll: false };
+    if (!response.ok) {
+      return { text: "", status: response.status, disallowAll: response.status >= 500 || response.status === 429 };
+    }
+    return { text: await response.text(), status: response.status, disallowAll: false };
   } catch {
-    return "";
+    return { text: "", status: 0, disallowAll: true };
   }
+}
+
+/** 从 robots.txt 取 Crawl-delay（秒）：只在匹配 UA 的组里找。 */
+function robotsCrawlDelay(robots: string): number | undefined {
+  let applies = false;
+  let delay: number | undefined;
+  for (const raw of robots.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    const idx = line.indexOf(":");
+    if (idx < 0) continue;
+    const key = line.slice(0, idx).trim().toLowerCase();
+    const value = line.slice(idx + 1).trim();
+    if (key === "user-agent") {
+      applies = value === "*" || UA.toLowerCase().includes(value.toLowerCase());
+      continue;
+    }
+    if (!applies) continue;
+    if (key === "crawl-delay") {
+      const sec = Number(value);
+      if (Number.isFinite(sec) && sec > 0) delay = Math.max(delay ?? 0, sec);
+    }
+  }
+  return delay;
 }
 
 function stripTagsLite(s: string): string {
@@ -237,6 +325,16 @@ export interface CrawlJob {
   render?: boolean;
   /** render 时的 JS 等待毫秒数（默认 6000，1s–20s）。 */
   waitMs?: number;
+  /** 只跟进 URL 匹配任意一条正则（不区分大小写）的链接；（可选） */
+  include?: string[];
+  /** 排除 URL 匹配任意一条正则的链接；（可选） */
+  exclude?: string[];
+  /** 额外从 sitemap.xml 发现 URL（默认 false；会同时读 robots.txt 的 Sitemap: 行）。 */
+  sitemap?: boolean;
+  /** 429/5xx/网络错误的重试次数（默认 2，上限 5）。 */
+  maxRetries?: number;
+  /** 重试退避基数（毫秒，指数退避 1x/2x/4x…；默认 500）。 */
+  retryBaseMs?: number;
 }
 
 export interface FieldSpec {
@@ -262,6 +360,10 @@ export async function runCrawl(
   const concurrency = Math.min(4, Math.max(1, Math.floor(Number(job.concurrency ?? 1) || 1)));
   const render = job.render === true;
   const waitMs = Math.min(20_000, Math.max(1000, Number(job.waitMs ?? 6000) || 6000));
+  const include = (job.include ?? []).filter((pattern) => typeof pattern === "string");
+  const exclude = (job.exclude ?? []).filter((pattern) => typeof pattern === "string");
+  const maxRetries = Math.max(0, Math.min(5, Math.floor(Number(job.maxRetries ?? 2))));
+  const retryBaseMs = Math.max(0, Number(job.retryBaseMs ?? 500) || 0);
 
   const { outputAbs, stateAbs, outputRel } = pathsFor(ctx.workspace, seedUrl.hostname, job.output);
   const pagesDir = outputAbs.endsWith(".jsonl") ? `${outputAbs.slice(0, -6)}.pages` : `${outputAbs}.pages`;
@@ -294,13 +396,15 @@ export async function runCrawl(
 
   const visited = new Set(state.visited);
   const outputSeen = new Set<string>();
+  const contentHashes = new Set<string>();
   try {
     const existing = await readFile(outputAbs, "utf8");
     for (const line of existing.split("\n")) {
       if (!line.trim()) continue;
       try {
-        const record = JSON.parse(line) as { url?: string };
+        const record = JSON.parse(line) as { url?: string; contentHash?: string };
         if (record.url) outputSeen.add(record.url);
+        if (record.contentHash) contentHashes.add(record.contentHash);
       } catch {
         // 忽略坏行
       }
@@ -315,12 +419,42 @@ export async function runCrawl(
       state.pending.push({ url: value, depth: state.depths?.[value] ?? 0, refetch: true });
     }
   }
-  const robotsByOrigin = new Map<string, string>();
+  const cacheAbs = `${outputAbs}.cache.json`;
+  type HttpCacheEntry = { etag?: string; lastModified?: string };
+  let httpCache: Record<string, HttpCacheEntry> = {};
+  try {
+    httpCache = JSON.parse(await readFile(cacheAbs, "utf8")) as Record<string, HttpCacheEntry>;
+  } catch {
+    // 没有缓存文件
+  }
+  const robotsByOrigin = new Map<string, RobotsFetchResult>();
   const nextAllowedByHost = new Map<string, number>();
   let fetchedThisRun = 0;
   let matched = 0;
   let skippedThisRun = 0;
   let failedThisRun = 0;
+  let notModifiedThisRun = 0;
+
+  // sitemap 发现：把 /sitemap.xml（及 robots 里的 Sitemap: 行）里的 URL 加入队列
+  if (job.sitemap === true) {
+    const seedRobots = await loadRobots(seedUrl.origin, ctx.signal);
+    robotsByOrigin.set(seedUrl.origin, seedRobots);
+    const declared = [...seedRobots.text.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((m) => m[1] ?? "");
+    const discovered = await loadSitemapUrls(seedUrl.origin, declared.filter(Boolean), ctx.signal);
+    for (const found of discovered) {
+      if (visited.has(found) || state.pending.some((item) => item.url === found)) continue;
+      let foundUrl: URL;
+      try {
+        foundUrl = new URL(found);
+      } catch {
+        continue;
+      }
+      if (!/^https?:$/i.test(foundUrl.protocol)) continue;
+      if (!hostAllowed(foundUrl, allowHosts, seedUrl.hostname)) continue;
+      if (!passUrlFilters(found, include, exclude)) continue;
+      state.pending.push({ url: found, depth: 1 });
+    }
+  }
 
   await mkdir(dirname(outputAbs), { recursive: true });
   await mkdir(dirname(stateAbs), { recursive: true });
@@ -333,10 +467,11 @@ export async function runCrawl(
   };
 
   /** 同域限速闸门：同步预约下一次可发出的时间，并发下也能保证最小间隔。 */
-  const rateGate = async (host: string): Promise<void> => {
+  const rateGate = async (host: string, extraDelayMs = 0): Promise<void> => {
+    const delay = Math.max(rateLimitMs, extraDelayMs);
     const now = Date.now();
     const allowedAt = Math.max(now, nextAllowedByHost.get(host) ?? 0);
-    nextAllowedByHost.set(host, allowedAt + rateLimitMs);
+    nextAllowedByHost.set(host, allowedAt + delay);
     if (allowedAt > now) await sleep(allowedAt - now);
   };
 
@@ -372,7 +507,15 @@ export async function runCrawl(
     if (!robotsByOrigin.has(url.origin)) {
       robotsByOrigin.set(url.origin, await loadRobots(url.origin, ctx.signal));
     }
-    if (!robotsAllows(robotsByOrigin.get(url.origin) ?? "", url)) {
+    const robots = robotsByOrigin.get(url.origin)!;
+    if (robots.disallowAll) {
+      skippedThisRun += 1;
+      state.skipped += 1;
+      visited.add(value);
+      ctx.onLog?.(`[crawl] robots.txt 返回 ${robots.status || "网络错误"}，保守跳过：${value}`);
+      return;
+    }
+    if (!robotsAllows(robots.text, url)) {
       skippedThisRun += 1;
       state.skipped += 1;
       visited.add(value);
@@ -380,8 +523,8 @@ export async function runCrawl(
       return;
     }
 
-    // 同域限速
-    await rateGate(url.hostname);
+    // 同域限速：rate_limit_ms 与 robots 的 Crawl-delay 取较大者
+    await rateGate(url.hostname, (robotsCrawlDelay(robots.text) ?? 0) * 1000);
 
     try {
       let html: string;
@@ -393,22 +536,50 @@ export async function runCrawl(
         state.depths = state.depths ?? {};
         state.depths[value] = next.depth;
       } else {
-        const timeout = AbortSignal.timeout(20_000);
-        const composed = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
-        const response = await fetch(url, {
-          headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml" },
-          signal: composed,
-          redirect: "follow",
-        });
+        let response: Response | undefined;
+        let lastError: unknown;
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+          try {
+            const timeout = AbortSignal.timeout(20_000);
+            const composed = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+            const headers: Record<string, string> = {
+              "user-agent": UA,
+              accept: "text/html,application/xhtml+xml",
+            };
+            const cached = httpCache[value];
+            if (cached?.etag) headers["if-none-match"] = cached.etag;
+            if (cached?.lastModified) headers["if-modified-since"] = cached.lastModified;
+            response = await fetch(url, { headers, signal: composed, redirect: "follow" });
+            if (response.ok || response.status === 304) break;
+            if (!(response.status === 429 || response.status >= 500) || attempt === maxRetries) break;
+            ctx.onLog?.(`[crawl] HTTP ${response.status}，重试 ${attempt + 1}/${maxRetries}：${value}`);
+          } catch (error) {
+            lastError = error;
+            response = undefined;
+            if (attempt === maxRetries) throw error;
+            ctx.onLog?.(`[crawl] 网络错误，重试 ${attempt + 1}/${maxRetries}：${value}`);
+          }
+          await sleep(retryBaseMs * 2 ** attempt);
+        }
         visited.add(value);
         state.depths = state.depths ?? {};
         state.depths[value] = next.depth;
-        if (!response.ok) {
-          failedThisRun += 1;
-          state.failed += 1;
-          ctx.onLog?.(`[crawl] HTTP ${response.status}：${value}`);
+        if (response?.status === 304) {
+          notModifiedThisRun += 1;
+          ctx.onLog?.(`[crawl] 304 未变更：${value}`);
           return;
         }
+        if (!response || !response.ok) {
+          failedThisRun += 1;
+          state.failed += 1;
+          ctx.onLog?.(
+            `[crawl] HTTP ${response?.status ?? "?"}：${value}${lastError ? `（${(lastError as Error).message}）` : ""}`,
+          );
+          return;
+        }
+        const etag = response.headers.get("etag");
+        const lastModified = response.headers.get("last-modified");
+        httpCache[value] = { ...(etag ? { etag } : {}), ...(lastModified ? { lastModified } : {}) };
         const buffer = Buffer.from(await response.arrayBuffer());
         const decoded = decodeHtml(buffer, response.headers.get("content-type") ?? "");
         html = decoded.html;
@@ -416,11 +587,13 @@ export async function runCrawl(
       }
 
       const { title, text } = htmlToText(html);
+      const contentHash = createHash("sha1").update(text).digest("hex");
       const hits = !match || `${title}\n${text}`.toLowerCase().includes(match);
       if (hits) {
         matched += 1;
-        if (!outputSeen.has(value)) {
+        if (!outputSeen.has(value) && !contentHashes.has(contentHash)) {
           outputSeen.add(value);
+          contentHashes.add(contentHash);
           // 完整 Markdown 全文落到 pages 目录；JSONL 记录里留 excerpt + 指针
           const markdown = htmlToMarkdown(html);
           const mdName = `${createHash("sha1").update(value).digest("hex").slice(0, 16)}.md`;
@@ -434,6 +607,7 @@ export async function runCrawl(
             excerpt: text.slice(0, 400),
             markdownFile: relative(ctx.workspace, mdPath).replace(/\\/g, "/"),
             markdownChars: markdown.length,
+            contentHash,
             fetchedAt: new Date().toISOString(),
           };
           // 自定义字段抽取（schema）：每个字段对页面 HTML 做一条正则
@@ -467,6 +641,7 @@ export async function runCrawl(
             continue;
           }
           if (!hostAllowed(linkUrl, allowHosts, seedUrl.hostname)) continue;
+          if (!passUrlFilters(link, include, exclude)) continue;
           state.pending.push({ url: link, depth: next.depth + 1 });
         }
       }    } catch (error) {
@@ -489,11 +664,13 @@ export async function runCrawl(
     await saveState();
   }
   await saveState();
+  await writeFile(cacheAbs, JSON.stringify(httpCache), "utf8").catch(() => {});
   return {
     fetched: fetchedThisRun,
     matched,
     skipped: skippedThisRun,
     failed: failedThisRun,
+    notModified: notModifiedThisRun,
     pending: state.pending.length,
     output: outputRel,
     state: relative(ctx.workspace, stateAbs).replace(/\\/g, "/"),
@@ -510,6 +687,7 @@ export const crawlSiteTool: Tool = {
       "结果按 JSONL 追加落盘，每页完整 Markdown 全文另存到 <output>.pages/*.md（记录里有 markdownFile 指针）；" +
       "队列/已访问/已抓进度存检查点——再次调用会从断点续爬，只抓新增页面（增量）。" +
       "render=true 时用真实浏览器（本机 Edge/Chrome 无头）渲染后再取 DOM，JS 渲染的站点用。" +
+      "支持 include/exclude URL 过滤、sitemap 发现、429/5xx 重试退避、ETag 条件请求缓存与内容哈希去重。" +
       "需要批量抓取栏目、公告列表或整站多个页面时用它，而不是一页一页 fetch_page。",
     parameters: {
       type: "object",
@@ -526,6 +704,11 @@ export const crawlSiteTool: Tool = {
         concurrency: { type: "number", description: "并发抓取数，默认 1，上限 4；同域仍按 rate_limit_ms 限速" },
         render: { type: "boolean", description: "默认 false。true 用真实浏览器（本机 Edge/Chrome 无头）渲染后再取 DOM——JS 渲染的站点用" },
         wait_ms: { type: "number", description: "render=true 时的 JS 等待毫秒数，默认 6000，范围 1000–20000" },
+        include: { type: "array", items: { type: "string" }, description: "只跟进 URL 匹配这些正则（任一）的链接" },
+        exclude: { type: "array", items: { type: "string" }, description: "排除 URL 匹配这些正则（任一）的链接" },
+        sitemap: { type: "boolean", description: "true 时从 /sitemap.xml（含 robots 里的 Sitemap: 行、sitemap index）发现 URL 并加入队列" },
+        max_retries: { type: "number", description: "429/5xx/网络错误的重试次数，默认 2，上限 5" },
+        retry_base_ms: { type: "number", description: "重试退避基数（毫秒，指数退避），默认 500" },
         fields: {
           type: "object",
           description: "可选：自定义字段抽取，{字段名:{pattern:正则, group?:捕获组, flags?:标志}}，对页面 HTML 匹配第一条，写入记录的 fields 对象",
@@ -566,12 +749,17 @@ export const crawlSiteTool: Tool = {
           ...(typeof args.concurrency === "number" ? { concurrency: args.concurrency } : {}),
           ...(typeof args.render === "boolean" ? { render: args.render } : {}),
           ...(typeof args.wait_ms === "number" ? { waitMs: args.wait_ms } : {}),
+          ...(Array.isArray(args.include) ? { include: args.include.filter((x): x is string => typeof x === "string") } : {}),
+          ...(Array.isArray(args.exclude) ? { exclude: args.exclude.filter((x): x is string => typeof x === "string") } : {}),
+          ...(typeof args.sitemap === "boolean" ? { sitemap: args.sitemap } : {}),
+          ...(typeof args.max_retries === "number" ? { maxRetries: args.max_retries } : {}),
+          ...(typeof args.retry_base_ms === "number" ? { retryBaseMs: args.retry_base_ms } : {}),
           ...(args.fields && typeof args.fields === "object" ? { fields: args.fields as Record<string, FieldSpec> } : {}),
         },
         { workspace: ctx.workspace, ...(ctx.signal ? { signal: ctx.signal } : {}) },
       );
       const lines = [
-        `本次新抓 ${summary.fetched} 页（命中关键词写入 ${summary.matched} 页）；跳过 ${summary.skipped} 页，失败 ${summary.failed} 页；队列剩余 ${summary.pending} 页。`,
+        `本次新抓 ${summary.fetched} 页（命中关键词写入 ${summary.matched} 页）；未变更 ${summary.notModified} 页；跳过 ${summary.skipped} 页，失败 ${summary.failed} 页；队列剩余 ${summary.pending} 页。`,
         `结果文件：${summary.output}（检查点：${summary.state}）`,
       ];
       if (summary.pending > 0) lines.push("还有未抓页面：再调用一次 crawl_site（同参数）会从检查点继续。");
