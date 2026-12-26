@@ -6,6 +6,7 @@
  *   npm run crawl-job -- job.json --status   # 只看进度，不抓
  *   npm run crawl-job -- job.json --refresh  # 重查已访问页找新增链接（增量）
  *   npm run crawl-job -- job.json --no-resume
+ *   npm run crawl-job -- job.json --every 60     # 每 60 秒一轮：refresh 增量 + 续爬（Ctrl+C 停）
  *
  * job.json 字段（驼峰或蛇形都接受）：
  *   seed（必填）, allow_hosts / allowHosts, max_pages / maxPages,
@@ -46,6 +47,8 @@ export function normalizeJob(raw: JobFile): CrawlJob & { workspace?: string } {
   if (typeof raw.output === "string") job.output = raw.output;
   if (typeof raw.resume === "boolean") job.resume = raw.resume;
   if (typeof raw.refresh === "boolean") job.refresh = raw.refresh;
+  if (typeof raw.concurrency === "number") job.concurrency = raw.concurrency;
+  if (raw.fields && typeof raw.fields === "object") job.fields = raw.fields;
   if (typeof raw.workspace === "string") job.workspace = raw.workspace;
   return job;
 }
@@ -84,14 +87,33 @@ export async function main(argv: string[]): Promise<number> {
 
   if (flags.has("--refresh")) job.refresh = true;
   if (flags.has("--no-resume")) job.resume = false;
+
+  // --every <秒>：定时循环（每轮 refresh 重查已访问页 + 续爬）；Ctrl+C 停
+  const everyIdx = args.indexOf("--every");
+  const everyRaw = everyIdx >= 0 ? args[everyIdx + 1] : undefined;
+  const everySec = everyRaw ? Number(everyRaw) : 0;
+  if (everyIdx >= 0 && !(everySec > 0)) {
+    console.error("--every 需要一个正数（秒）");
+    return 1;
+  }
+
+  const sleep = (ms: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms));
+
   try {
-    const summary = await runCrawl(job, {
-      workspace,
-      onLog: (line) => console.error(line),
-    });
-    console.log(`本次新抓 ${summary.fetched} 页（命中 ${summary.matched} 页匹配）；跳过 ${summary.skipped}，失败 ${summary.failed}，队列剩余 ${summary.pending}`);
-    console.log(`结果：${summary.output}  检查点：${summary.state}`);
-    return 0;
+    let first = true;
+    for (;;) {
+      if (!first) job.refresh = true; // 后续轮次做增量重查
+      first = false;
+      const summary = await runCrawl(job, {
+        workspace,
+        onLog: (line) => console.error(line),
+      });
+      console.log(`本次新抓 ${summary.fetched} 页（命中 ${summary.matched} 页匹配）；跳过 ${summary.skipped}，失败 ${summary.failed}，队列剩余 ${summary.pending}`);
+      console.log(`结果：${summary.output}  检查点：${summary.state}`);
+      if (!(everySec > 0)) return 0;
+      console.log(`下一轮 ${everySec} 秒后（Ctrl+C 停止）…`);
+      await sleep(everySec * 1000);
+    }
   } catch (error) {
     console.error(`爬取失败：${(error as Error).message}`);
     return 1;

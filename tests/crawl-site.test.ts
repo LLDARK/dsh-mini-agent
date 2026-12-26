@@ -139,3 +139,50 @@ test("crawl_site：断点续爬 + 增量（第二次只抓新增页）", async (
     server.close();
   }
 });
+
+test("crawl_site：并发抓取 + 自定义字段抽取（fields schema）", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "crawl-test3-"));
+  const bodies: Record<string, string> = {
+    "/a": `<html><body><span class="date">2025-01-02</span>${page(["/b", "/c"])}</body></html>`,
+    "/b": `<html><body><span class="date">2025-01-03</span>${page([])}</body></html>`,
+    "/c": `<html><body><span class="date">2025-01-04</span>${page([])}</body></html>`,
+  };
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (url === "/robots.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("");
+      return;
+    }
+    res.writeHead(url in bodies ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
+    res.end(bodies[url] ?? "no");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const summary = await runCrawl(
+      {
+        seed: `${base}/a`,
+        maxPages: 5,
+        maxDepth: 2,
+        rateLimitMs: 0,
+        concurrency: 2,
+        output: "out/fields.jsonl",
+        fields: { date: { pattern: '<span class="date">([^<]+)</span>' } },
+      },
+      { workspace },
+    );
+    assert.equal(summary.fetched, 3);
+    const records = readFileSync(join(workspace, "out/fields.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(records.length, 3);
+    const dates = records.map((record) => record.fields?.date).sort();
+    assert.deepEqual(dates, ["2025-01-02", "2025-01-03", "2025-01-04"]);
+  } finally {
+    server.close();
+  }
+});

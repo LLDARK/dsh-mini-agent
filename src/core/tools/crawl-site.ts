@@ -178,6 +178,16 @@ export interface CrawlJob {
   resume?: boolean;
   /** 重新检查已访问页面（找新增链接）；结果按 URL 去重，不会重复写入。 */
   refresh?: boolean;
+  /** 并发抓取数（默认 1；上限 4）。同域仍按 rate_limit_ms 限速。 */
+  concurrency?: number;
+  /** 自定义字段抽取：{ 字段名: { pattern, group?, flags? } }，对页面 HTML 做正则匹配。 */
+  fields?: Record<string, FieldSpec>;
+}
+
+export interface FieldSpec {
+  pattern: string;
+  group?: number;
+  flags?: string;
 }
 
 export async function runCrawl(
@@ -194,6 +204,7 @@ export async function runCrawl(
   const maxDepth = Math.max(0, Number(job.maxDepth ?? DEFAULT_MAX_DEPTH) || DEFAULT_MAX_DEPTH);
   const rateLimitMs = Math.max(0, Number(job.rateLimitMs ?? DEFAULT_RATE_LIMIT_MS) || 0);
   const match = (job.match ?? "").trim().toLowerCase();
+  const concurrency = Math.min(4, Math.max(1, Math.floor(Number(job.concurrency ?? 1) || 1)));
 
   const { outputAbs, stateAbs, outputRel } = pathsFor(ctx.workspace, seedUrl.hostname, job.output);
 
@@ -247,7 +258,7 @@ export async function runCrawl(
     }
   }
   const robotsByOrigin = new Map<string, string>();
-  const lastFetchByHost = new Map<string, number>();
+  const nextAllowedByHost = new Map<string, number>();
   let fetchedThisRun = 0;
   let matched = 0;
   let skippedThisRun = 0;
@@ -262,31 +273,40 @@ export async function runCrawl(
     await writeFile(stateAbs, JSON.stringify(state, null, 2), "utf8").catch(() => {});
   };
 
-  while (state.pending.length > 0 && fetchedThisRun < maxPages) {
-    const next = state.pending.shift()!;
+  /** 同域限速闸门：同步预约下一次可发出的时间，并发下也能保证最小间隔。 */
+  const rateGate = async (host: string): Promise<void> => {
+    const now = Date.now();
+    const allowedAt = Math.max(now, nextAllowedByHost.get(host) ?? 0);
+    nextAllowedByHost.set(host, allowedAt + rateLimitMs);
+    if (allowedAt > now) await sleep(allowedAt - now);
+  };
+
+  type PendingItem = { url: string; depth: number; refetch?: boolean };
+
+  const processNext = async (next: PendingItem): Promise<void> => {
     const value = next.url;
-    if (visited.has(value) && !next.refetch) continue;
+    if (visited.has(value) && !next.refetch) return;
     let url: URL;
     try {
       url = new URL(value);
     } catch {
-      continue;
+      return;
     }
     if (next.depth > maxDepth) {
       skippedThisRun += 1;
       state.skipped += 1;
-      continue;
+      return;
     }
     if (!hostAllowed(url, allowHosts, seedUrl.hostname)) {
       skippedThisRun += 1;
       state.skipped += 1;
-      continue;
+      return;
     }
     if (url.protocol === "http:" && !isLoopback(url)) {
       skippedThisRun += 1;
       state.skipped += 1;
       visited.add(value);
-      continue;
+      return;
     }
 
     // robots.txt（每 origin 只取一次）
@@ -298,15 +318,11 @@ export async function runCrawl(
       state.skipped += 1;
       visited.add(value);
       ctx.onLog?.(`[crawl] robots 禁止：${value}`);
-      continue;
+      return;
     }
 
     // 同域限速
-    const host = url.hostname;
-    const last = lastFetchByHost.get(host) ?? 0;
-    const wait = last + rateLimitMs - Date.now();
-    if (wait > 0) await sleep(wait);
-    lastFetchByHost.set(host, Date.now());
+    await rateGate(url.hostname);
 
     try {
       const timeout = AbortSignal.timeout(20_000);
@@ -323,7 +339,7 @@ export async function runCrawl(
         failedThisRun += 1;
         state.failed += 1;
         ctx.onLog?.(`[crawl] HTTP ${response.status}：${value}`);
-        continue;
+        return;
       }
       const buffer = Buffer.from(await response.arrayBuffer());
       const decoded = decodeHtml(buffer, response.headers.get("content-type") ?? "");
@@ -331,19 +347,31 @@ export async function runCrawl(
       const hits = !match || `${title}\n${text}`.toLowerCase().includes(match);
       if (hits) {
         matched += 1;
-        if (outputSeen.has(value)) {
-          // 之前已经写过这一页（refresh 重查）→ 不重复追加
-        } else {
-        outputSeen.add(value);
-        const record = {
-          url: value,
-          depth: next.depth,
-          title,
-          chars: text.length,
-          excerpt: text.slice(0, 400),
-          fetchedAt: new Date().toISOString(),
-        };
-        await appendFile(outputAbs, `${JSON.stringify(record)}\n`, "utf8");
+        if (!outputSeen.has(value)) {
+          outputSeen.add(value);
+          const record: Record<string, unknown> = {
+            url: value,
+            depth: next.depth,
+            title,
+            chars: text.length,
+            excerpt: text.slice(0, 400),
+            fetchedAt: new Date().toISOString(),
+          };
+          // 自定义字段抽取（schema）：每个字段对页面 HTML 做一条正则
+          if (job.fields && Object.keys(job.fields).length > 0) {
+            const fields: Record<string, string | null> = {};
+            for (const [name, spec] of Object.entries(job.fields)) {
+              try {
+                const matchField = new RegExp(spec.pattern, spec.flags ?? "").exec(decoded.html);
+                const captured = matchField?.[spec.group ?? 1];
+                fields[name] = captured !== undefined ? String(captured).trim() : null;
+              } catch {
+                fields[name] = null;
+              }
+            }
+            record.fields = fields;
+          }
+          await appendFile(outputAbs, `${JSON.stringify(record)}\n`, "utf8");
         }
       }
       fetchedThisRun += 1;
@@ -369,9 +397,19 @@ export async function runCrawl(
       visited.add(value);
       ctx.onLog?.(`[crawl] 失败：${value}（${(error as Error).message}）`);
     }
-    if (fetchedThisRun % 5 === 0) await saveState();
-  }
+  };
 
+  // 分批并发：每批最多 concurrency 个；批内同域仍受 rateGate 限速
+  let claimed = 0;
+  while (claimed < maxPages && state.pending.length > 0) {
+    const batch: PendingItem[] = [];
+    while (batch.length < concurrency && state.pending.length > 0 && claimed < maxPages) {
+      batch.push(state.pending.shift()!);
+      claimed += 1;
+    }
+    await Promise.all(batch.map((next) => processNext(next)));
+    await saveState();
+  }
   await saveState();
   return {
     fetched: fetchedThisRun,
@@ -405,6 +443,20 @@ export const crawlSiteTool: Tool = {
         output: { type: "string", description: "结果 JSONL 路径（相对工作区）；默认 crawl/<host>.jsonl，检查点保存在同路径 .state.json" },
         resume: { type: "boolean", description: "默认 true：沿用已有检查点续爬；false 表示丢弃旧断点从头开始" },
         refresh: { type: "boolean", description: "默认 false。true 时重新检查已访问页面找新增链接（结果按 URL 去重），用于增量更新" },
+        concurrency: { type: "number", description: "并发抓取数，默认 1，上限 4；同域仍按 rate_limit_ms 限速" },
+        fields: {
+          type: "object",
+          description: "可选：自定义字段抽取，{字段名:{pattern:正则, group?:捕获组, flags?:标志}}，对页面 HTML 匹配第一条，写入记录的 fields 对象",
+          additionalProperties: {
+            type: "object",
+            properties: {
+              pattern: { type: "string" },
+              group: { type: "number" },
+              flags: { type: "string" },
+            },
+            required: ["pattern"],
+          },
+        },
       },
       required: ["seed"],
       additionalProperties: false,
@@ -429,6 +481,8 @@ export const crawlSiteTool: Tool = {
           ...(typeof args.output === "string" ? { output: args.output } : {}),
           ...(typeof args.resume === "boolean" ? { resume: args.resume } : {}),
           ...(typeof args.refresh === "boolean" ? { refresh: args.refresh } : {}),
+          ...(typeof args.concurrency === "number" ? { concurrency: args.concurrency } : {}),
+          ...(args.fields && typeof args.fields === "object" ? { fields: args.fields as Record<string, FieldSpec> } : {}),
         },
         { workspace: ctx.workspace, ...(ctx.signal ? { signal: ctx.signal } : {}) },
       );
