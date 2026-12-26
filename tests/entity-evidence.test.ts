@@ -223,3 +223,15 @@ test("英文常用词/格式词不当专名（期末 markdown/region/paragraph �
   }
   assert.ok(extractAnswerEntities("UIUC").includes("UIUC"), "真缩写仍要保留");
 });
+
+test("回放误报回归：英文大小写 / 普通英文词 / 中文短语 都不当专名", () => {
+  assert.deepEqual(findUnsupportedEntities("Last Entry Time", "the table lists last entry time"), []);
+  assert.deepEqual(extractAnswerEntities("Now Showing poster"), []);
+  assert.ok(!extractAnswerEntities("在核对条件后，结论是 X").includes("核对条件后"));
+});
+
+test("中文译名可由被证据支持的拉丁别名担保（拉米夫定 ↔ Lamivudine）", () => {
+  const answer = "Lamivudine（拉米夫定）与 zidovudine（齐多夫定）";
+  const evidence = "FDA approved lamivudine and zidovudine";
+  assert.deepEqual(findUnsupportedEntities(answer, evidence), []);
+});

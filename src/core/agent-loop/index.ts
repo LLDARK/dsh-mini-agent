@@ -1491,6 +1491,9 @@ const LATIN_NOISE = new Set([
   "your", "they", "them", "their", "then", "than", "there", "here", "also", "more", "most", "such",
   "other", "some", "into", "over", "under", "about", "after", "before", "between", "during",
   "while", "when", "where", "what", "which", "who", "why", "how", "using", "used", "based",
+  // 回放里被误报的普通英文词（句首大写 / 引号里的普通短语）
+  "now", "showing", "shown", "shows", "according", "including", "following", "corresponding",
+  "resulting", "compared", "note", "notes", "answer", "result", "last", "next", "first", "second",
 ]);
 /**
  * 学位、来源、元信息类通用词：不是专名，不能拿去证据里核验。
@@ -1526,6 +1529,12 @@ function splitEntityPieces(inner: string): string[] {
 }
 
 /**
+ * 中文普通短语（不是专名）：回放里「在核对条件后」被当过专名。
+ * 以「后/前/时/中/里/内/外」结尾或含「条件/核对/过程/说明/依据/结果」的，不当实体。
+ */
+const CN_NON_ENTITY_PHRASE = /(?:后|前|时|中|里|内|外)$|核对|条件|过程|说明|依据|结果|情况|方面|答案|结论|时候/u;
+
+/**
  * 从最终结论里抽「像专名」的词。
  *
  * 刻意只认三种位置，宁可漏也不误伤：
@@ -1540,7 +1549,7 @@ export function extractAnswerEntities(answer: string): string[] {
     const token = match[1]!
       .replace(ENTITY_PREFIX_STRIP, "")
       .replace(/(?:读大学|读研|读书|工作|毕业|学习|生活)$/u, "");
-    if (token.length >= 2 && !ENTITY_STOPWORDS.has(token)) found.add(token);
+    if (token.length >= 2 && !ENTITY_STOPWORDS.has(token) && !CN_NON_ENTITY_PHRASE.test(token)) found.add(token);
   }
   for (const match of answer.matchAll(/[「『（(]([^」』）)]{2,40})[」』）)]/g)) {
     for (const token of splitEntityPieces(match[1]!)) {
@@ -1560,9 +1569,32 @@ export function extractAnswerEntities(answer: string): string[] {
   return [...found];
 }
 
+/** 中文译名旁边如有拉丁别名、且该别名被证据支持（如 拉米夫定 ↔ Lamivudine），就不算凭空出现。 */
+function supportedByLatinAlias(token: string, answer: string, evidence: string): boolean {
+  if (!/[\u4e00-\u9fa5]/.test(token)) return false;
+  const idx = answer.indexOf(token);
+  if (idx < 0) return false;
+  const around = answer.slice(Math.max(0, idx - 30), idx + token.length + 40);
+  const lower = evidence.toLowerCase();
+  for (const match of around.matchAll(/[A-Za-z][A-Za-z0-9.-]{2,}/g)) {
+    const latin = match[0];
+    if (LATIN_NOISE.has(latin.toLowerCase())) continue;
+    if (lower.includes(latin.toLowerCase())) return true;
+  }
+  return false;
+}
+
 /** 结论里出现过、但本次 run 的工具结果里一次都没出现的专名。 */
 export function findUnsupportedEntities(answer: string, evidence: string): string[] {
-  return extractAnswerEntities(answer).filter((token) => !evidence.includes(token));
+  const lower = evidence.toLowerCase();
+  return extractAnswerEntities(answer).filter((token) => {
+    if (evidence.includes(token)) return false;
+    // 拉丁词大小写不敏感（Time / time 是同一个词）
+    if (/[A-Za-z]/.test(token) && lower.includes(token.toLowerCase())) return false;
+    // 中文译名可由被证据支持的拉丁别名担保（Lamivudine（拉米夫定））
+    if (supportedByLatinAlias(token, answer, evidence)) return false;
+    return true;
+  });
 }
 
 /** 从文本里解析日期（年-月-日 / 年/月/日 / 年月）；只有年月时取当月最后一天。 */
