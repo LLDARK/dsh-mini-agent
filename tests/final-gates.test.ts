@@ -88,3 +88,20 @@ test("图片题：没用 view_image / ocr 会被打回，要求读图→实体�
   const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("图片题"));
   assert.ok(nudges.length >= 1, "应打回并提示读图");
 });
+
+test("多线索题会被打回，要求先逐条列条件核验", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "clue-gate-"));
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const loop = new AgentLoop({
+    provider: new ScriptedProvider([say("Case X"), say("Case X")]),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+    deliverables: false,
+  });
+  const result = await loop.run("Which legal case satisfies all of the conditions below?\n1. It endorsed Alpha.\n2. It concerned Beta.");
+  assert.equal(result.reason, "completed");
+  const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("多条线索"));
+  assert.ok(nudges.length >= 1, "应打回并要求逐条列条件");
+});

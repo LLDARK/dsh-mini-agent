@@ -264,6 +264,8 @@ export class AgentLoop {
     let tableShapeGateSent = false;
     /** 图片题没用 view_image / ocr 看过图，只打回一次。 */
     let imageGateSent = false;
+    /** 多线索/多条件题没逐条核验，只打回一次。 */
+    let clueGateSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -528,6 +530,20 @@ export class AgentLoop {
             turn -= 1;
             continue;
           }
+          // 多线索题闸门：题面是「满足以下条件」「following conditions」这类多条件题，
+          // 终稿还没逐条核验 → 打回一次，要求在推理里逐条编号打勾。
+          if (!clueGateSent && isMultiClueGoal(goal)) {
+            clueGateSent = true;
+            this.session.append({
+              type: "user.message",
+              text:
+                "（系统收尾核验，不是用户发言）这道题有多条线索/条件。请先在推理里把每个条件**逐条列出来（编号）**，" +
+                "每条用原词去搜并标 ✓ / ✗ / ?（附来源），全部对上再交答案；只要有一条没验证，就继续找或换候选。",
+            });
+            this.log("[loop] 多线索题未逐条核验，已要求先列条件清单");
+            turn -= 1;
+            continue;
+          }
           // 「裸猜」闸门：答案里自己写着「仅凭/推测/未核实/如果…」→ 打回一次，要求再查。
           if (!guessGateSent && reply.text.trim().length > 0) {
             if (/(仅凭|仅基于|仅二手|未核实|未核实到|推测|推断|如果.{0,24}(?:则|那么))/.test(reply.text)) {
@@ -546,7 +562,7 @@ export class AgentLoop {
           }
           // 枚举题闸门：题目要「所有 / 全部 / 有哪些」但清单太短 → 打回一次，
           // 要求先列权威全集、逐条打勾再输出（E7 只列了 2 个 NRTI）。
-          if (!enumerationNudgeSent && isEnumerationGoal(goal) && reply.text.trim().length > 0) {
+          if (!enumerationNudgeSent && !isMultiClueGoal(goal) && isEnumerationGoal(goal) && reply.text.trim().length > 0) {
             if (!tableHoleStats(reply.text) && countListItems(reply.text) < 3) {
               enumerationNudgeSent = true;
               this.session.append({
@@ -1692,4 +1708,14 @@ function tableDataRowCount(text: string): number | null {
     return !cols.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, "")));
   });
   return Math.max(0, rows.length - 1);
+}
+
+/** 题面是否是多线索/多条件题（编号条件列表，或「满足以下条件」这类说法）。 */
+function isMultiClueGoal(goal: string): boolean {
+  return (
+    /\n\s*1[.、)]\s*[\s\S]*\n\s*2[.、)]\s*/.test(goal) ||
+    /(all of the (?:conditions|clues)|following (?:conditions|clues)|conditions below|satisfy all (?:of )?the|以下(?:条件|线索)|满足.{0,6}(?:条件|线索)|所有条件)/i.test(
+      goal,
+    )
+  );
 }
