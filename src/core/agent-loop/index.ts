@@ -262,6 +262,8 @@ export class AgentLoop {
     let enumerationNudgeSent = false;
     /** 表格形状（列名 / 年份行数）不对，只打回一次。 */
     let tableShapeGateSent = false;
+    /** 图片题没用 view_image / ocr 看过图，只打回一次。 */
+    let imageGateSent = false;
     /**
      * 本轮 assistant.message 在事件流里的下标。热路径补兜底时只扫这之后的事件，
      * 把每轮 O(全会话) 的扫描降到 O(本轮事件)。
@@ -505,6 +507,26 @@ export class AgentLoop {
               turn -= 1;
               continue;
             }
+          }
+          // 图片题闸门：附件图题但没用 view_image / ocr 看过细节 → 打回一次，
+          // 要求「读图 → 写出实体词 → 再检索核实」。
+          if (
+            !imageGateSent &&
+            /!\[[^\]]*\]\(https?:\/\//.test(goal) &&
+            (counts.get("view_image") ?? 0) === 0 &&
+            (counts.get("ocr") ?? 0) === 0
+          ) {
+            imageGateSent = true;
+            this.session.append({
+              type: "user.message",
+              text:
+                "（系统收尾核验，不是用户发言）这是图片题，你还没有用 view_image / ocr 看清图里的细节。" +
+                "请先调 view_image（文字多就用 ocr），把图里的关键**实体词**（建筑/机构/地点/文字/人物）写在推理里，" +
+                "再用这些词 web_search 核实；不要只凭画面猜。终稿里不要留下「如果…那么…」「仅凭画面」「推测」这类条件句。",
+            });
+            this.log("[loop] 图片题未用 view_image/ocr 看细节，已要求读图→实体→核实");
+            turn -= 1;
+            continue;
           }
           // 「裸猜」闸门：答案里自己写着「仅凭/推测/未核实/如果…」→ 打回一次，要求再查。
           if (!guessGateSent && reply.text.trim().length > 0) {

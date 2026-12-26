@@ -71,3 +71,20 @@ test("表格形状：2008-2010 年只给了两年会被打回", async () => {
   assert.equal(result.reason, "completed");
   assert.match(String(result.text), /2010/);
 });
+
+test("图片题：没用 view_image / ocr 会被打回，要求读图→实体→核实", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "image-gate-"));
+  const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
+  const loop = new AgentLoop({
+    provider: new ScriptedProvider([say("红色"), say("红色")]),
+    registry: new ToolRegistry(),
+    session,
+    workspace,
+    maxTurns: 4,
+    deliverables: false,
+  });
+  const result = await loop.run("见图 ![附件 1](https://example.com/a.png) 它是什么颜色？");
+  assert.equal(result.reason, "completed");
+  const nudges = session.filter("user.message").map((event) => event.text).filter((text) => text.includes("图片题"));
+  assert.ok(nudges.length >= 1, "应打回并提示读图");
+});
