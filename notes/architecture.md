@@ -217,4 +217,4 @@ src/bench.ts ─→ bench/run.ts::runBench()
 
 `buildBenchPrompt` 是交互与无头**共用的主体提示词**；`buildSystemPrompt` = `buildBenchPrompt`
 + `INTERACTIVE_EXTRAS`（文件 / 链接 / 图片的交付细节）。`bench/prompt.ts` 的工作流程规则
-目前编号 1–27（多线索、枚举、图片硬流程、新闻截图题找原文字稿、文字参照点+画面剩余数合并、从图片生成搜索词、宁多勿漏等），提示词会随剩余时间与工具清单动态拼接。
+目前编号 1–26（多线索、枚举、图片硬流程、新闻截图题找原文字稿、文字参照点+画面剩余数合并、从图片生成搜索词等），提示词会随剩余时间与工具清单动态拼接。
