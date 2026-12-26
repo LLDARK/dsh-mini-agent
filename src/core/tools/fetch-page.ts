@@ -330,12 +330,37 @@ async function downloadImageDataUris(urls: readonly string[], signal?: AbortSign
   }
   return out;
 }
+/**
+ * 央视网文章页的视频封面：页面把视频嵌在 CNTV 播放器里（videoCenterId），
+ * 正文只转述视频内容，封面/关键帧不在页面 <img> 里。
+ * 读 videoCenterId → cntv 视频信息接口 → 拿封面图（800px 竖图）供后续自动附上。
+ */
+async function fetchCctvVideoInfo(
+  html: string,
+  signal?: AbortSignal,
+): Promise<{ title?: string; image?: string } | undefined> {
+  const match = /videoCenterId\s*:\s*["']([A-Za-z0-9]{16,})["']/i.exec(html);
+  if (!match) return undefined;
+  const timeout = AbortSignal.timeout(8_000);
+  const composed = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const res = await fetch(`https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do?pid=${match[1]}`, { signal: composed });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { title?: unknown; image?: unknown };
+    const image = typeof data.image === "string" ? data.image : undefined;
+    const title = typeof data.title === "string" ? data.title : undefined;
+    if (!image) return undefined;
+    return { ...(title ? { title } : {}), image };
+  } catch {
+    return undefined;
+  }
+}
 export const fetchPageTool: Tool = {
   timeoutMs: 15_000,
   schema: {
     name: "fetch_page",
     description:
-      "抓取一个 https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。页面主要图片会自动附上（最多 2 张，下一轮你直接能看到图表/截图）；PDF 和被反爬拦截的页面会自动改用文档抽取。正文被截断时用 offset 续读后文；明文 http 页面会被拒绝，请改用 https 入口或换来源。",
+      "抓取一个 https 网页，返回标题、正文，以及页面里的图片直链（og:image / img，最多 12 条）。页面主要图片会自动附上（最多 2 张，下一轮你直接能看到图表/截图；央视网等视频页还会附上视频封面）；PDF 和被反爬拦截的页面会自动改用文档抽取。正文被截断时用 offset 续读后文；明文 http 页面会被拒绝，请改用 https 入口或换来源。",
     parameters: {
       type: "object",
       properties: {
@@ -438,6 +463,10 @@ export const fetchPageTool: Tool = {
           : text;
     }
     const images = includeImages ? extractImageUrls(html, response.url) : [];
+    // 视频页（央视网 / CNTV 播放器）的封面不在 <img> 里：把它放到图片列表最前，随页面图片一起附上。
+    // 这是页面本来就有的“视频封面”信息，不需要模型自己想到去调接口。
+    const videoInfo = includeImages ? await fetchCctvVideoInfo(html, signal) : undefined;
+    if (videoInfo?.image) images.unshift(videoInfo.image);
     const imageLines = includeImages
       ? ["IMAGES:", ...(images.length > 0 ? images.map((image, i) => `${i + 1}. ${image}`) : ["(none)"]), ""]
       : [];
@@ -450,6 +479,7 @@ export const fetchPageTool: Tool = {
       `TITLE: ${title || "(无标题)"}`,
       `BYTES: ${buffer.length}`,
       `CHARS: ${text.length}`,
+      ...(videoInfo ? [`VIDEO: ${videoInfo.title ?? "(无标题)"}`, ...(videoInfo.image ? ["VIDEO_COVER: 已附上（第一张图片）"] : [])] : []),
       ...(decoded.charset === "utf-8" ? [] : [`ENCODING: ${decoded.charset}`]),
       ...(decoded.suspicious
         ? ["ENCODING_WARNING: 编码声明与实际不符，已按 UTF-8 回退，中文可能不准确；关键数字请换一个来源核对"]
