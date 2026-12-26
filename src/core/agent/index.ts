@@ -9,7 +9,7 @@
  */
 import { join } from "node:path";
 import { AgentLoop, type RunResult } from "../agent-loop";
-import { buildBenchPrompt } from "../bench/prompt";
+import { buildSystemPrompt } from "../system-prompt";
 import { CORE_TOOLS, CRAWLER_PROFILE, createCrawlerRegistry } from "../crawler-profile";
 import { DeepSeekProvider } from "../llm/client";
 import { ScriptedProvider, type ScriptStep } from "../llm/scripted";
@@ -73,9 +73,9 @@ export function createAgent(options: CreateAgentOptions = {}): Agent {
     progressiveTools: CRAWLER_PROFILE.progressiveTools,
     coreTools: [...CORE_TOOLS],
     log: options.log,
-    // 与跑分共用同一份提示词：取证规则、答案口径、预算说明都一致
+    // 与跑分共用同一份主体提示词（buildBenchPrompt），交互入口另加「交互模式补充」
     systemPrompt: (context) =>
-      buildBenchPrompt({
+      buildSystemPrompt({
         workspace,
         tools: context.tools,
         maxTurns: context.maxTurns,

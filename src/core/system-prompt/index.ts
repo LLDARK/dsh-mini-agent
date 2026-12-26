@@ -16,6 +16,9 @@ export interface SystemPromptOptions {
   tools: ToolSchema[];
   maxTurns: number;
   model: string;
+  searchesUsed?: number;
+  searchBudget?: number;
+  deadlineAt?: number;
 }
 
 /** 交互入口才需要、而跑分不需要的交付细节。 */
@@ -36,6 +39,9 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
     tools: options.tools,
     maxTurns: options.maxTurns,
     model: options.model,
+    ...(options.searchesUsed !== undefined ? { searchesUsed: options.searchesUsed } : {}),
+    ...(options.searchBudget !== undefined ? { searchBudget: options.searchBudget } : {}),
+    ...(options.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
   });
   return [base, "", ...INTERACTIVE_EXTRAS].join("\n");
 }
