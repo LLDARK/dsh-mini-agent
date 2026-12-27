@@ -145,8 +145,8 @@ export async function runBench(options: BenchRunOptions): Promise<BenchRunOutcom
     // 跑分不做渐进披露：直接暴露注册表里的全部工具
     progressiveTools: false,
     // 跑分直接暴露全部工具（不做渐进披露，避免每题先调 load_tools 浪费一轮）
-    maxInputTokens: 100_000,
-    keepRecentMessages: 16,
+    maxInputTokens: 60_000,
+    keepRecentMessages: 12,
     systemPrompt: (context) => {
       const prompt = buildBenchPrompt({
         workspace: context.workspace,

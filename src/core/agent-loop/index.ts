@@ -22,7 +22,7 @@ import { envInt } from "../env";
 const NUDGE_MIN_REMAINING_MS = 0;
 
 /** 整个 run 的终稿打回总上限（各类闸门仍各最多一次）。连续打回易把答案改偏。 */
-const MAX_FINAL_NUDGES = 2;
+const MAX_FINAL_NUDGES = 1;
 import { buildSystemPrompt } from "../system-prompt";
 import { ToolRegistry } from "../tools/registry";
 import { classifySource } from "../tools/web-search";
