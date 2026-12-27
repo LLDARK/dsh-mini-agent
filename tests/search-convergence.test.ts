@@ -182,7 +182,7 @@ test("没有候选 URL 时收尾不打回", async () => {
   assert.equal(nudges(session, VERIFY_MARK).length, 0, "无候选不该发空指令");
 });
 
-test("rejectGiveUp 与收尾核验在同一轮互斥", async () => {
+test("rejectGiveUp 与收尾核验在同一轮互斥（全局打回上限=1 时后续核验不再触发）", async () => {
   const { loop, session } = makeLoop(
     "",
     [
@@ -198,7 +198,7 @@ test("rejectGiveUp 与收尾核验在同一轮互斥", async () => {
   const giveUp = nudges(session, "这个答复等于放弃");
   const verify = nudges(session, VERIFY_MARK);
   assert.equal(giveUp.length, 1, "放弃性答复只该触发放弃打回");
-  assert.equal(verify.length, 1, "核验打回在后续回合才可能触发");
+  assert.equal(verify.length, 0, "全局打回上限=1 后，后续的核验打回被上限挡住（不再触发）");
 
   // 顺序断言：放弃打回必须紧跟在「没找到」之后，而不是同轮再叠一条核验
   const texts = session.filter("user.message").map((event) => event.text);
