@@ -169,7 +169,7 @@ test("fetch_page 单次超时收紧到 15s", async () => {
   assert.equal(fetchPageTool.timeoutMs, 15_000);
 });
 
-test("全局上限：整个 run 最多打回 2 次（第 3 次闸门不再触发）", async () => {
+test("全局上限：整个 run 最多打回 1 次（第 2 次闸门不再触发）", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "nudge-cap-"));
   const session = Session.open({ dir: join(workspace, ".harness", "sessions"), workspace });
   const loop = new AgentLoop({
@@ -187,8 +187,8 @@ test("全局上限：整个 run 最多打回 2 次（第 3 次闸门不再触发
   const result = await loop.run("请整理 2008-2010 年数据，表格中的列名依次为：年份、人数。");
   assert.equal(result.reason, "completed");
   const nudges = session.filter("user.message").filter((event) => event.text.includes("系统收尾核验"));
-  assert.equal(nudges.length, 2, "第 3 次闸门应被全局上限挡住");
-  assert.match(String(result.text), /NA/, "第 3 次回答直接接受");
+  assert.equal(nudges.length, 1, "第 2 次闸门应被全局上限挡住");
+  assert.match(String(result.text), /2009/, "第 2 次回答直接接受");
 });
 
 test("entityGuard:false 时不做专名打回（bench 口径）", async () => {
